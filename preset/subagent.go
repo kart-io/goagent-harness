@@ -331,11 +331,8 @@ func ApprovalOf(wait *durable.WaitError) (Approval, error) {
 	return approval, nil
 }
 
-// deferredApprover 把审批变成可续跑的等待：准入在操作日志之外，批准后重新进入时只放行这一次调用，不留下会话授权。
-type deferredApprover struct {
-	// cancel 在拒绝时终止这次调用已经启动的命令（重启后附着前要重新审批），started 报告它是否启动过。
-	cancel func(ctx context.Context, key string) (started bool, err error)
-}
+// deferredApprover 把审批变成可续跑的等待，批准只放行这一次调用，不留下会话授权。答复由 GoAgent 记入运行日志，重启后回放。
+type deferredApprover struct{}
 
 func (d deferredApprover) Approve(ctx context.Context, req tools.ApprovalRequest) (tools.ApprovalResult, error) {
 	key := req.Call.ExecutionKey
@@ -346,15 +343,6 @@ func (d deferredApprover) Approve(ctx context.Context, req tools.ApprovalRequest
 	if input, ok := durable.ResumeInput(durable.WithExecutionKey(ctx, key)); ok {
 		if input == ApprovalAllow {
 			return tools.ApprovalResult{Outcome: tools.ApprovalAllowedOnce}, nil
-		}
-		if d.cancel != nil {
-			started, err := d.cancel(ctx, key)
-			if err != nil {
-				return tools.ApprovalResult{}, fmt.Errorf("终止被拒绝的命令: %w", err)
-			}
-			if started {
-				return tools.ApprovalResult{Outcome: tools.ApprovalRejected, Feedback: "这条命令在进程重启前已经启动，可能已部分生效，现已终止。请先检查状态再继续。"}, nil
-			}
 		}
 		return tools.ApprovalResult{Outcome: tools.ApprovalRejected}, nil
 	}

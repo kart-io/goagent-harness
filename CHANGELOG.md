@@ -3,6 +3,7 @@
 ## 未发布
 
 - **破坏性**：依赖升级到 GoAgent `v0.68.0`。`preset.Configure` 改为 `Configure(builder.Spec, *Assembly) builder.Spec`，由宿主调用 `builder.Build(ctx, spec)`；`preset.Loop` 的字段改为 `builder.HookRule` 切片。`Assembler.AddPreStep`、`AddRequest`、`AddRequestError`、`AddTurnStopping`、`AddPreHook`、`AddPostHook` 签名不变，钩子名按 preset、组件与登记顺序生成（如 `coder/plan/pre-step#1`），会话授权依此名持久化；策略钩子名为 `<scope>/policy`，宿主追加的钩子不得与这些名字重名。钩子名进入持久意图，升级前开始的 durable 运行无法在新版本上续跑。新增常量 `RetryTransientHook`。
+- **破坏性**：GoAgent 把审批答复记在运行日志中，后台子 Agent 已批准的调用在重启后回放答复、附着到仍在运行的命令，不再重新审批；不再有重启后被拒即终止命令的行为。
 - 工具超时与持久意图版本改由 `Descriptor()` 声明，`permissions`、`planning-members`、`subagent` 与编码命令工具的包装转发被包装工具的元数据。
 - 修复 `planning-members`：GoAgent 的 Pipeline 在建 Dispatcher 时固定调用前钩子，规划成员改为在建 Dispatcher 前拒绝工具替代；此前在装配后改写钩子，升级后不再生效。孙级 Agent 继承的父钩子同样拒绝替代。
 - `integration/postgres` 测试改用 `durable.ErrLeaseLost`，依赖固定到适配 `v0.68.0` 的 contrib `durable/pgstore` 伪版本 `v0.9.1-0.20261211072804-878aac872bcf`。

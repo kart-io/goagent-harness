@@ -530,8 +530,8 @@ func TestDockerTimeoutEnforcedWhileHostStopped(t *testing.T) {
 	require.True(t, res.TimedOut)
 }
 
-// 恢复时重新审批，这次被拒绝：命令被终止，模型知道它已经启动过。
-func TestDockerDenyOnRestartStopsCommand(t *testing.T) {
+// 已批准的调用在重启后回放审批答复：不再进入等待，附着到仍在运行的命令，不重跑。
+func TestDockerApprovedCommandAttachesOnRestart(t *testing.T) {
 	requireDocker(t)
 	run, dir := dockerRunID(t), t.TempDir()
 	provider := &dockerProvider{run: run}
@@ -541,16 +541,14 @@ func TestDockerDenyOnRestartStopsCommand(t *testing.T) {
 	second := secondModel()
 	gate := make(chan struct{})
 	rig = startRig(t, rigConfig{dir: dir, namespace: run, provider: gatedDestroy{provider, gate}, rule: "ask", run: preset.BuilderRunner(second, 8)})
-	record := rig.wait("child", background.StatusWaiting)
-	require.Contains(t, dockerExec(t, id, "ps"), "/tmp/release", "等待审批时命令还在跑")
-	key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-	require.NoError(t, rig.manager.Resume(context.Background(), "child", map[string]string{key: "deny"}))
+	require.Never(t, func() bool {
+		record, err := rig.manager.Get(context.Background(), "child")
+		return err == nil && record.Status == background.StatusWaiting
+	}, time.Second, 50*time.Millisecond, "审批答复已回放，不再等待")
+	dockerExec(t, id, "touch", "/tmp/release")
 	require.Equal(t, "完成", rig.wait("child", background.StatusCompleted).Result)
-	require.Contains(t, second.seen(), "已经启动", "模型知道命令启动过")
-	require.Eventually(t, func() bool {
-		return dockerExec(t, id, "sh", "-c", "ls /tmp/.goagent-commands/*/exit 2>/dev/null || true") != ""
-	}, 10*time.Second, 50*time.Millisecond, "命令被终止")
-	require.Equal(t, "once", dockerExec(t, id, "cat", "/tmp/effect"))
+	require.Contains(t, second.seen(), "命令结果")
+	require.Equal(t, "once", dockerExec(t, id, "cat", "/tmp/effect"), "命令没有被重跑")
 	close(gate)
 	waitContainers(t, run, 0)
 }

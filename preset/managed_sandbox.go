@@ -79,11 +79,6 @@ func buildManagedWorkspace(ctx context.Context, a *Assembler, c *WorkspaceConfig
 			return err
 		}
 	}
-	if _, deferred := a.host.Approver.(deferredApprover); deferred && commands && session.SupportsKeyed() {
-		a.host.Approver = deferredApprover{cancel: func(ctx context.Context, key string) (bool, error) {
-			return session.CancelKeyed(ctx, key, p)
-		}}
-	}
 	base := session.FileSystem()
 	if guard, ok := base.(sandbox.MutationProtector); ok {
 		base = guard.WithProtectedNames(".git")
