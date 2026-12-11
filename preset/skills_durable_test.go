@@ -82,8 +82,7 @@ func TestSkillsEnumerationLimitsDurableRejection(t *testing.T) {
 				ctx := skillsLimitJournal(t)
 				require.NoError(t, asm.PinManifest(ctx))
 				model := &skillsLimitModel{}
-				agent, err := preset.Configure(builder.NewSimpleBuilder(model), asm).
-					WithDurableScope("skills-limit").WithMaxIterations(3).Build()
+				agent, err := builder.Build(ctx, preset.Configure(builder.Spec{Client: model, Identity: builder.IdentityConfig{DurableScope: "skills-limit"}, Loop: builder.LoopConfig{MaxIterations: 3}}, asm))
 				require.NoError(t, err)
 				out, err := agent.AsRunnable().Invoke(ctx, "load demo")
 				require.NoError(t, err, "已知枚举限制应反馈给模型，不能中止持久运行")

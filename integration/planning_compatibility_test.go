@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/testing/mocks"
@@ -74,9 +73,9 @@ func TestPlanningCompatibility(t *testing.T) {
 					},
 				})
 			}
-			configured, err := execution.ConfigureBuilder(builder.NewSimpleBuilder(models[i]), scope, label)
+			spec, err := execution.ConfigureSpec(builder.Spec{Client: models[i], Loop: builder.LoopConfig{MaxIterations: 1}}, scope, label)
 			require.NoError(t, err)
-			agent, err := configured.WithMaxIterations(1).Build()
+			agent, err := builder.Build(ctx, spec)
 			require.NoError(t, err)
 			branches[i] = workflow.Branch[planningCompatibilityState]{Name: label, Run: func(ctx context.Context, in planningCompatibilityState) (planningCompatibilityState, error) {
 				calls[i].Add(1)
@@ -97,7 +96,7 @@ func TestPlanningCompatibility(t *testing.T) {
 					return in, err
 				}
 				if i == 1 {
-					_, err = durable.AwaitInput(ctx, "accept-result", json.RawMessage(`{"slot":"slot-b","question":"Accept this result?"}`), func(raw json.RawMessage) error {
+					_, err = durable.Await(ctx, durable.WaitToken[json.RawMessage]("accept-result"), json.RawMessage(`{"slot":"slot-b","question":"Accept this result?"}`), func(raw json.RawMessage) error {
 						var approved bool
 						if json.Unmarshal(raw, &approved) != nil || !approved {
 							return fmt.Errorf("approval must be true")
@@ -118,13 +117,13 @@ func TestPlanningCompatibility(t *testing.T) {
 			Clone: func(in planningCompatibilityState) planningCompatibilityState {
 				return planningCompatibilityState{Results: slices.Clone(in.Results)}
 			},
-			Merge: func(_ context.Context, in planningCompatibilityState, outputs []planningCompatibilityState) (planningCompatibilityState, error) {
+			Merge: func(_ context.Context, in planningCompatibilityState, outputs []workflow.BranchResult[planningCompatibilityState]) (planningCompatibilityState, error) {
 				merges.Add(1)
-				if len(outputs) != 2 || outputs[0].Results[1] != "" || outputs[1].Results[0] != "" {
+				if len(outputs) != 2 || outputs[0].Value.Results[1] != "" || outputs[1].Value.Results[0] != "" {
 					return in, fmt.Errorf("fixed slot outputs were not isolated")
 				}
 				for i := range outputs {
-					in.Results[i] = outputs[i].Results[i]
+					in.Results[i] = outputs[i].Value.Results[i]
 				}
 				return in, nil
 			},
@@ -140,7 +139,7 @@ func TestPlanningCompatibility(t *testing.T) {
 	bound, run, controller, models, store := build(true)
 	initial := planningCompatibilityState{Results: make([]string, 2)}
 	waiting, err := run.Run(bound, runID, initial, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.True(t, waiting.Waiting)
 	require.False(t, waiting.Done)
 	require.Len(t, waiting.Interrupts, 1)
@@ -170,7 +169,7 @@ func TestPlanningCompatibility(t *testing.T) {
 
 	bound, run, controller, models, _ = build(false)
 	restored, err := run.Run(bound, runID, planningCompatibilityState{Results: []string{"ignored", "ignored"}}, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, restored.Interrupts, 1)
 	require.Equal(t, point, restored.Interrupts[0])
 	require.EqualValues(t, 1, calls[0].Load())

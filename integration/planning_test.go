@@ -14,7 +14,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/memory"
@@ -103,11 +102,12 @@ func openJointHost(t *testing.T, dir string) *jointHost {
 func (h *jointHost) role(id string, client *mocks.ScriptedClient) p.AgentConfig {
 	return p.AgentConfig{Version: "1", Factory: func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		var out tools.OwnedRunnable[any, *builder.AgentOutput]
-		b, e := execution.ConfigureBuilder(builder.NewSimpleBuilder(client), h.scope, id)
+		spec, e := execution.ConfigureSpec(builder.Spec{Client: client, Context: builder.ContextConfig{SessionLog: h.log, LongTermMemory: h.mem}}, h.scope, id)
 		if e != nil {
 			return out, e
 		}
-		a, e := b.WithSessionID(id).WithSessionLog(h.log).WithLongTermMemory(h.mem).Build()
+		spec.Identity.SessionID = id
+		a, e := builder.Build(ctx, spec)
 		if e != nil {
 			return out, e
 		}
@@ -358,7 +358,7 @@ func TestForgetCannotReleaseUnknownWriteBarrier(t *testing.T) {
 			return p.TaskResult{}, fmt.Errorf("写尝试身份改变")
 		}
 		attempt = a.AttemptKey
-		_, e := durable.Do(ctx, "commit-report", []byte(`{"name":"report"}`), durable.OperationPolicy{MaxAttempts: 1}, func(context.Context) (corejson.RawMessage, error) { writes++; return nil, agentErrors.ErrEffectUnknown })
+		_, e := durable.Do(ctx, "commit-report", []byte(`{"name":"report"}`), durable.OperationPolicy{MaxAttempts: 1}, func(context.Context) (corejson.RawMessage, error) { writes++; return nil, durable.ErrEffectUnknown })
 		return p.TaskResult{}, e
 	})
 	run := func(h *jointHost) (p.State, error) {
@@ -378,7 +378,7 @@ func TestForgetCannotReleaseUnknownWriteBarrier(t *testing.T) {
 	require.NoError(t, h.mem.Forget(h.ctx, id))
 	h = openJointHost(t, dir)
 	after, e := run(h)
-	require.ErrorIs(t, e, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, e, durable.ErrOperationAttention)
 	require.Equal(t, before.Attempts, after.Attempts)
 	require.Equal(t, before.Wave, after.Wave)
 	require.Equal(t, 1, writes)

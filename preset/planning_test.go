@@ -18,7 +18,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/observe"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -39,7 +38,7 @@ func init() {
 		a.AddTools(tools.NewFunctionTool("external", "执行外部写入", `{"type":"object"}`, func(ctx context.Context, _ map[string]any) (any, error) {
 			counter := ctx.Value(ambiguousCounter{}).(*int)
 			*counter++
-			return nil, agentErrors.ErrEffectUnknown
+			return nil, durable.ErrEffectUnknown
 		}))
 		return nil
 	}})
@@ -346,7 +345,7 @@ func TestPlanningManifestCheckedOnWaitReentry(t *testing.T) {
 	h := Host{Root: root, PlanningMembers: []planning.Member{m}, PlanningAgentFactory: func(context.Context, *Assembly, planning.Assignment) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		opened++
 		run := core.NewRunnableFunc(func(ctx context.Context, _ any) (*builder.AgentOutput, error) {
-			_, err := durable.AwaitInput(ctx, "hold", json.RawMessage(`{}`), nil)
+			_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("hold"), json.RawMessage(`{}`), nil)
 			return &builder.AgentOutput{Result: `{"outcome":"produced"}`}, err
 		})
 		return tools.OwnedRunnable[any, *builder.AgentOutput]{Runnable: run, Close: func(context.Context) error { closed++; return nil }}, nil
@@ -460,7 +459,7 @@ func TestPlanningBuilderLeavesInterruptedModelForHost(t *testing.T) {
 	run, err = factory(ctx, asm, planning.Assignment{})
 	require.NoError(t, err)
 	_, err = run.Runnable.Invoke(ctx, "同一请求")
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, durable.ErrOperationAttention)
 	require.Equal(t, 1, m.calls)
 	require.NoError(t, run.Close(ctx))
 }
@@ -634,7 +633,7 @@ func TestPlanningSingleCallEscalationResumesOnlyBeforeWrite(t *testing.T) {
 				store.armed = false
 				store.dropped = false
 				_, err = exec.Execute(ctx, a)
-				require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+				require.ErrorIs(t, err, durable.ErrOperationAttention)
 				body, err = os.ReadFile(file)
 				require.NoError(t, err)
 				require.Equal(t, "宿主核对中", string(body))
@@ -675,7 +674,7 @@ func TestPlanningWriteMemberNeverRetriesUndeclaredAmbiguousEffect(t *testing.T) 
 		instance, err := asm.planning.children["m"].build(ctx, planning.Assignment{})
 		require.NoError(t, err)
 		_, err = instance.Dispatcher.Invoke(ctx, tools.ToolRequest{Name: "external", Input: &interfaces.ToolInput{CallID: "same", Args: map[string]any{}}})
-		require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+		require.ErrorIs(t, err, durable.ErrOperationAttention)
 		require.NoError(t, instance.Close())
 	}
 	require.Equal(t, 1, calls)

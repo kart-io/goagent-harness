@@ -58,14 +58,16 @@ func TestNotifyHandleWakesRunningAgent(t *testing.T) {
 	notified := make(chan struct{})
 	entered := make(chan struct{})
 	var once sync.Once
-	agent, err := builder.NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(4).
-		WithRequestHook(func(context.Context, *builder.ModelRequest) error {
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client: model, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 4},
+		Hooks: builder.HooksConfig{RequestHooks: []builder.HookRule[builder.RequestHook]{{Spec: tools.HookSpec{Name: "test/hold"}, Hook: func(context.Context, *builder.ModelRequest) error {
 			once.Do(func() {
 				close(entered)
 				<-notified
 			})
 			return nil
-		}).Build()
+		}}}},
+	})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	mu.Lock()
@@ -93,7 +95,7 @@ func TestNotifyHandleWhenAgentIsIdle(t *testing.T) {
 	tool := tools.NewBaseTool("lookup", "test", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true}, nil
 	})
-	agent, err := builder.NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(2).Build()
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	_, err = h.Wait(context.Background())
@@ -119,14 +121,16 @@ func TestNotifyHandleDeliversEachGenerationOnce(t *testing.T) {
 	})
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	agent, err := builder.NewSimpleBuilder(model).WithTools(tool).WithMaxIterations(4).
-		WithRequestHook(func(context.Context, *builder.ModelRequest) error {
+	agent, err := builder.Build(context.Background(), builder.Spec{
+		Client: model, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 4},
+		Hooks: builder.HooksConfig{RequestHooks: []builder.HookRule[builder.RequestHook]{{Spec: tools.HookSpec{Name: "test/hold"}, Hook: func(context.Context, *builder.ModelRequest) error {
 			once.Do(func() {
 				close(entered)
 				<-release
 			})
 			return nil
-		}).Build()
+		}}}},
+	})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	<-entered

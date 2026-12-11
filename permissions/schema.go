@@ -5,7 +5,6 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/tools"
-	"time"
 )
 
 type decoratedTool struct {
@@ -15,12 +14,7 @@ type decoratedTool struct {
 
 func (t decoratedTool) ArgsSchema() string { return t.schema }
 
-type decoratedTimedTool struct {
-	decoratedTool
-	timeout time.Duration
-}
-
-func (t decoratedTimedTool) DispatchTimeout() time.Duration { return t.timeout }
+func (t decoratedTool) Descriptor() interfaces.ToolMetadata { return interfaces.DescribeTool(t.Tool) }
 
 type decoratedDurableTool struct {
 	decoratedTool
@@ -30,13 +24,6 @@ type decoratedDurableTool struct {
 func (t decoratedDurableTool) DurableOperationPolicy() durable.OperationPolicy {
 	return t.policy.DurableOperationPolicy()
 }
-
-type decoratedDurableTimedTool struct {
-	decoratedDurableTool
-	timeout time.Duration
-}
-
-func (t decoratedDurableTimedTool) DispatchTimeout() time.Duration { return t.timeout }
 
 // DecorateTools adds escalation arguments to a caller-selected set of supported
 // file/command execution tools. The caller must never pass arbitrary MCP tools:
@@ -66,14 +53,7 @@ func DecorateTools(input []interfaces.Tool) []interfaces.Tool {
 		}
 		wrapper := decoratedTool{Tool: t, schema: string(encoded)}
 		if policy, ok := t.(tools.DurablePolicyProvider); ok {
-			wrapped := decoratedDurableTool{decoratedTool: wrapper, policy: policy}
-			if timeout, ok := t.(tools.DispatchTimeoutProvider); ok {
-				output[i] = decoratedDurableTimedTool{decoratedDurableTool: wrapped, timeout: timeout.DispatchTimeout()}
-			} else {
-				output[i] = wrapped
-			}
-		} else if timeout, ok := t.(tools.DispatchTimeoutProvider); ok {
-			output[i] = decoratedTimedTool{decoratedTool: wrapper, timeout: timeout.DispatchTimeout()}
+			output[i] = decoratedDurableTool{decoratedTool: wrapper, policy: policy}
 		} else {
 			output[i] = wrapper
 		}

@@ -160,7 +160,7 @@ func TestLoopDetectInjectsReminder(t *testing.T) {
 
 	cmd := `{"command":"echo FAIL"}`
 	model := &scriptModel{turns: []scriptTurn{call("c1", "run_command", cmd), call("c2", "run_command", cmd), call("c3", "run_command", cmd), say("换个方法")}}
-	agent, err := Configure(builder.NewSimpleBuilder(model), asm).WithSessionID("s").WithMaxIterations(8).Build()
+	agent, err := builder.Build(context.Background(), Configure(builder.Spec{Client: model, Identity: builder.IdentityConfig{SessionID: "s"}, Loop: builder.LoopConfig{MaxIterations: 8}}, asm))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "修复")
 	require.NoError(t, err)

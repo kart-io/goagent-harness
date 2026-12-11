@@ -9,7 +9,6 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/stretchr/testify/require"
@@ -111,7 +110,7 @@ func TestPartialWaitDoesNotReallocateWave(t *testing.T) {
 	var success atomic.Int32
 	d.Executor = graphExecutor(func(ctx context.Context, a Assignment) (TaskResult, error) {
 		if a.Slot == 1 {
-			_, err := durable.AwaitInput(ctx, "gate", []byte("{}"), nil)
+			_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("gate"), json.RawMessage("{}"), nil)
 			if err != nil {
 				return TaskResult{}, err
 			}
@@ -124,7 +123,7 @@ func TestPartialWaitDoesNotReallocateWave(t *testing.T) {
 	require.NoError(t, e)
 	g := compileFixture(t, c, d, store)
 	snap, e := g.Run(t.Context(), "root", s, "")
-	require.ErrorIs(t, e, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, e, durable.ErrApprovalRequired)
 	require.Equal(t, 1, snap.State.Waves)
 	require.Empty(t, snap.State.Accepted)
 	require.Len(t, snap.Interrupts, 1)
@@ -143,7 +142,7 @@ func TestRealFailureWinsOverWait(t *testing.T) {
 	failure := errors.New("执行服务不可用")
 	d.Executor = graphExecutor(func(ctx context.Context, a Assignment) (TaskResult, error) {
 		if a.Slot == 0 {
-			_, err := durable.AwaitInput(ctx, "gate", []byte("{}"), nil)
+			_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("gate"), json.RawMessage("{}"), nil)
 			close(waited)
 			return TaskResult{}, err
 		}
@@ -155,7 +154,7 @@ func TestRealFailureWinsOverWait(t *testing.T) {
 	g := compileFixture(t, c, d, store)
 	_, e = g.Run(t.Context(), "root", s, "")
 	require.ErrorIs(t, e, failure)
-	require.NotErrorIs(t, e, agentErrors.ErrApprovalRequired)
+	require.NotErrorIs(t, e, durable.ErrApprovalRequired)
 	snap, e := g.Snapshot(t.Context(), "root")
 	require.NoError(t, e)
 	require.False(t, snap.Waiting)
@@ -181,7 +180,7 @@ func TestSingleMemberSingleSlotCompletesPlanning(t *testing.T) {
 		defer active.Add(-1)
 		peak.CompareAndSwap(0, n)
 		if a.Task.ID == "t-000002" {
-			_, e := durable.AwaitInput(ctx, "check", []byte("{}"), nil)
+			_, e := durable.Await(ctx, durable.WaitToken[json.RawMessage]("check"), json.RawMessage("{}"), nil)
 			if e != nil {
 				return TaskResult{}, e
 			}
@@ -191,7 +190,7 @@ func TestSingleMemberSingleSlotCompletesPlanning(t *testing.T) {
 	store, e := durable.NewFileStore(t.TempDir())
 	require.NoError(t, e)
 	snap, e := compileFixture(t, c, d, store).Run(t.Context(), "root", s, "")
-	require.ErrorIs(t, e, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, e, durable.ErrApprovalRequired)
 	require.Len(t, snap.State.Accepted, 1)
 	require.Equal(t, 1, snap.State.Replans)
 	done, e := compileFixture(t, c, d, store).Resume(t.Context(), "root", workflow.ResumeRequest{Key: snap.Interrupts[0].Key, Input: []byte("true")})

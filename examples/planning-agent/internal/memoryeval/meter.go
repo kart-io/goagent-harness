@@ -8,7 +8,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/usage"
-	ae "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 	"io"
 	"strings"
@@ -56,7 +55,7 @@ func (m *meter) CompleteStream(ctx context.Context, r *llm.CompletionRequest) (<
 	}
 	estimate := len(raw) + 16*(len(req.Messages)+1) + req.MaxTokens
 	if estimate > m.limit {
-		return nil, fmt.Errorf("上下文估算超出上限：%w", ae.ErrModelBudgetExceeded)
+		return nil, fmt.Errorf("上下文估算超出上限：%w", budget.ErrModelBudgetExceeded)
 	}
 	key := fmt.Sprintf("request-%d", m.physical+1)
 	if err = m.ctl.ReserveEstimated(ctx, key, estimate); err != nil {

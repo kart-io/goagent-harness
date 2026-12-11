@@ -15,8 +15,8 @@ const plannerPrompt = "Plan read-only tasks with new:<name> IDs and member_id re
 const reviewerPrompt = "Evaluate only the public goal and frozen evidence. For an accepted subject use verdict accept and criteria [{criterion_id,status:pass,evidence_ids:[artifact ID]}] covering its criteria. Use the supplied subject_digest."
 
 func (t liveTrial) role(role, prompt string) p.AgentConfig {
-	return p.AgentConfig{Version: LivePromptVersion, Factory: func(context.Context) (owned tools.OwnedRunnable[any, *builder.AgentOutput], err error) {
-		a, err := t.agent(role, prompt)
+	return p.AgentConfig{Version: LivePromptVersion, Factory: func(ctx context.Context) (owned tools.OwnedRunnable[any, *builder.AgentOutput], err error) {
+		a, err := t.agent(ctx, role, prompt)
 		if err != nil {
 			return owned, err
 		}

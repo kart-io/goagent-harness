@@ -44,7 +44,7 @@ func TestSharedFormationRetryAndGradingFailure(t *testing.T) {
 	cases, c := fixture()
 	dir := filepath.Join(t.TempDir(), "out")
 	extract := mocks.NewScriptedClient(mocks.TextReply("抽取", `{"memories":[{"kind":"fact","content":"coffee fact","importance":0.8}]}`))
-	fg := mocks.NewScriptedClient(failure(ae.New(ae.CodeLLMRateLimit, "限流")), mocks.TextReply("作答", "first answer"), mocks.TextReply("作答", "second answer"), mocks.TextReply("作答", "third answer"))
+	fg := mocks.NewScriptedClient(failure(ae.New(ae.KindRateLimited, "限流")), mocks.TextReply("作答", "first answer"), mocks.TextReply("作答", "second answer"), mocks.TextReply("作答", "third answer"))
 	judge := mocks.NewScriptedClient(failure(errors.New("判分失败")), mocks.TextReply("评分", "yes"), mocks.TextReply("评分", "no"))
 	s, err := Run(t.Context(), dir, cases, c, &Clients{extract, fg, judge})
 	require.NoError(t, err)

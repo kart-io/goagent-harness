@@ -13,6 +13,7 @@ import (
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
+	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/stretchr/testify/require"
@@ -20,7 +21,7 @@ import (
 
 // 原生工具流模型只生成固定的写入和答复，测试不依赖外部模型服务。
 type writerModel struct {
-	*llm.MockStreamClient
+	*mocks.MockLLMClient
 	calls int
 }
 
@@ -49,7 +50,7 @@ type taskState struct {
 func TestHarnessRunsInDurableWorkflow(t *testing.T) {
 	ctx := context.Background()
 	root, journal, artifacts := t.TempDir(), t.TempDir(), t.TempDir()
-	model := &writerModel{MockStreamClient: llm.NewMockStreamClient()}
+	model := &writerModel{MockLLMClient: mocks.NewMockLLMClient()}
 	approvals := 0
 	build := func() *workflow.DurableGraph[taskState] {
 		set, err := preset.Load(preset.Source{Layer: preset.LayerHost, Trusted: true, Data: []byte(`
@@ -72,8 +73,8 @@ presets:
 		})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, asm.Close()) })
-		agent, err := preset.Configure(builder.NewSimpleBuilder(model), asm).
-			WithSessionID("writer").WithDurableScope("writer").WithMaxIterations(3).Build()
+		agent, err := builder.Build(t.Context(), preset.Configure(builder.Spec{Client: model,
+			Identity: builder.IdentityConfig{SessionID: "writer", DurableScope: "writer"}, Loop: builder.LoopConfig{MaxIterations: 3}}, asm))
 		require.NoError(t, err)
 		g := workflow.NewGraph[taskState]()
 		require.NoError(t, g.AddNode("agent", func(ctx context.Context, in taskState) (taskState, error) {

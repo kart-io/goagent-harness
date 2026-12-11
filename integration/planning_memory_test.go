@@ -86,7 +86,10 @@ func TestMemoryV4PreservesLegacyPlainPlanningReplay(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, before.Content, after.Content)
 			run := func(log session.Store, journal durable.Store, client llm.Client, resends int) error {
-				a, e := builder.NewSimpleBuilder(client).WithSessionID("s").WithSessionLog(log).WithDurableScope("plain").WithInterruptedModelResends(resends).WithLongTermMemory(m).Build()
+				a, e := builder.Build(ctx, builder.Spec{Client: client,
+					Identity: builder.IdentityConfig{SessionID: "s", DurableScope: "plain"},
+					Loop:     builder.LoopConfig{InterruptedModelResends: resends},
+					Context:  builder.ContextConfig{SessionLog: log, LongTermMemory: m}})
 				require.NoError(t, e)
 				_, e = a.AsRunnable().Invoke(durable.WithJournal(durable.WithExecutionKey(ctx, "one"), journal), "推荐一杯咖啡")
 				return e
@@ -129,7 +132,7 @@ func TestMemoryV4PreservesLegacyPlainPlanningReplay(t *testing.T) {
 				require.NoError(t, err)
 			}
 			err = run(log, hiddenRecall{journal, op("memory/recall")}, client, 0)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 			require.Len(t, client.Requests(), 1)
 		})
 	}
@@ -208,7 +211,7 @@ func TestPlanningAndMaintenanceBudgetsAreIndependent(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, online.Configuration().MaxModelRequests, onlineBefore.ReservedRequests)
 	results, e := mem.Recall(h.ctx, query)
-	require.ErrorIs(t, e, agentErrors.ErrModelBudgetExceeded)
+	require.ErrorIs(t, e, budget.ErrModelBudgetExceeded)
 	require.Empty(t, results)
 	require.Equal(t, prior, embed.onlineCalls.Load())
 	require.Equal(t, beforeChat, chat.Calls())
@@ -325,7 +328,7 @@ func TestMaintenanceWindowChangeDoesNotResetFailureAttempts(t *testing.T) {
 	effectCtx := durable.WithExecutionKey(h.ctx, "write-attempt")
 	writes := 0
 	write := func() error {
-		_, e := durable.Do(effectCtx, "publish", []byte("{}"), durable.OperationPolicy{MaxAttempts: 1}, func(context.Context) (json.RawMessage, error) { writes++; return nil, agentErrors.ErrEffectUnknown })
+		_, e := durable.Do(effectCtx, "publish", []byte("{}"), durable.OperationPolicy{MaxAttempts: 1}, func(context.Context) (json.RawMessage, error) { writes++; return nil, durable.ErrEffectUnknown })
 		return e
 	}
 	require.Error(t, write())
@@ -377,6 +380,6 @@ func TestMaintenanceWindowChangeDoesNotResetFailureAttempts(t *testing.T) {
 	after, e := h.controller.Snapshot(h.ctx)
 	require.NoError(t, e)
 	require.Equal(t, fg, after)
-	require.ErrorIs(t, write(), agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, write(), durable.ErrOperationAttention)
 	require.Equal(t, 1, writes)
 }

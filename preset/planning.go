@@ -8,7 +8,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent/builder"
@@ -42,11 +41,12 @@ type PlanningAgentFactory func(context.Context, *Assembly, planning.Assignment) 
 // PlanningBuilderFactory builds a fresh agent with a stable journal scope and member identity.
 func PlanningBuilderFactory(client llm.Client, maxIterations int) PlanningAgentFactory {
 	return func(ctx context.Context, asm *Assembly, _ planning.Assignment) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
-		b := Configure(builder.NewSimpleBuilder(client), asm).WithMaxIterations(maxIterations).WithDurableScope("planning-member").WithAgentID(asm.Manifest.AgentID)
-		if session := tools.SessionIDFrom(ctx); session != "" {
-			b = b.WithSessionID(session)
-		}
-		agent, err := b.Build()
+		spec := Configure(builder.Spec{
+			Client:   client,
+			Identity: builder.IdentityConfig{AgentID: asm.Manifest.AgentID, SessionID: tools.SessionIDFrom(ctx), DurableScope: "planning-member"},
+			Loop:     builder.LoopConfig{MaxIterations: maxIterations},
+		}, asm)
+		agent, err := builder.Build(ctx, spec)
 		if err != nil {
 			return tools.OwnedRunnable[any, *builder.AgentOutput]{}, err
 		}
@@ -186,7 +186,9 @@ func (c planningChild) build(ctx context.Context, a planning.Assignment) (*Assem
 		host.Dispatch.MaxAttempts = 1
 	}
 	host.Approver = planningApprover{a}
-	asm, err := build(ctx, c.target, host, c.opts)
+	opts := c.opts
+	opts.wrapPre = rejectPlanningSubstitution
+	asm, err := build(ctx, c.target, host, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -203,9 +205,6 @@ func (c planningChild) build(ctx context.Context, a planning.Assignment) (*Assem
 	}
 	if actual := asm.Manifest.Digest(); actual != c.member.ManifestDigest {
 		return nil, errors.Join(fmt.Errorf("%w：成员 %s，实际摘要 %s", ErrManifestChanged, c.member.ID, actual), asm.Close())
-	}
-	for i, hook := range asm.Pipeline.Pre {
-		asm.Pipeline.Pre[i] = rejectPlanningSubstitution(hook)
 	}
 	return asm, nil
 }
@@ -330,18 +329,15 @@ func (t planningEscalationTool) DurableCallPolicy(args map[string]any) (durable.
 	}
 	return policy, declared
 }
-func (t planningEscalationTool) DispatchTimeout() time.Duration {
-	if p, ok := t.Tool.(tools.DispatchTimeoutProvider); ok {
-		return p.DispatchTimeout()
-	}
-	return 0
-}
-func (t planningEscalationTool) DurableIntentVersion() string {
+func (t planningEscalationTool) Descriptor() interfaces.ToolMetadata {
 	const version = "planning-native-approval-v1"
-	if p, ok := t.Tool.(tools.DurableIntentVersioner); ok {
-		return p.DurableIntentVersion() + "/" + version
+	meta := interfaces.DescribeTool(t.Tool)
+	if meta.IntentVersion == "" {
+		meta.IntentVersion = version
+	} else {
+		meta.IntentVersion += "/" + version
 	}
-	return version
+	return meta
 }
 
 // 替代调用沿用原工具的持久意图、重试及核对策略。必须在进入替代工具之前拒绝。
@@ -392,7 +388,7 @@ func (p planningApprover) Approve(ctx context.Context, req tools.ApprovalRequest
 		planningApproval
 		Decision string `json:"decision"`
 	}
-	input, err := durable.AwaitInput(durable.WithExecutionKey(ctx, req.Call.ExecutionKey), "planning-approval/"+sha256Hex(string(data)), data, func(raw json.RawMessage) error {
+	input, err := durable.Await(durable.WithExecutionKey(ctx, req.Call.ExecutionKey), durable.WaitToken[json.RawMessage]("planning-approval/"+sha256Hex(string(data))), json.RawMessage(data), func(raw json.RawMessage) error {
 		var r answer
 		if err := planning.DecodeCandidate(raw, &r); err != nil || r.planningApproval != info || (r.Decision != ApprovalAllow && r.Decision != ApprovalDeny) {
 			return errors.New("审批答复须匹配本次意图和决定")

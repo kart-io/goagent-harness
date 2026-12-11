@@ -45,7 +45,7 @@ if !ok { return fmt.Errorf("缺少 coder preset") }
 assembly, err := preset.Build(ctx, coder, host)
 if err != nil { return err }
 defer assembly.Close()
-agent, err := preset.Configure(builder.NewSimpleBuilder(client), assembly).Build()
+agent, err := builder.Build(ctx, preset.Configure(builder.Spec{Client: client}, assembly))
 if err != nil { return err }
 output, err := agent.AsRunnable().Invoke(ctx, "完成任务")
 ```

@@ -62,7 +62,7 @@ func planningSkillsFactory(t *testing.T, opened, closed *int, wait bool) Plannin
 			require.True(t, out.Success)
 			require.Equal(t, planningSkillBody, out.Result.(map[string]any)["instructions"])
 			if wait {
-				if _, err = durable.AwaitInput(ctx, "review", json.RawMessage(`{}`), nil); err != nil {
+				if _, err = durable.Await(ctx, durable.WaitToken[json.RawMessage]("review"), json.RawMessage(`{}`), nil); err != nil {
 					return nil, err
 				}
 			}

@@ -10,7 +10,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/tools"
@@ -56,11 +55,9 @@ func (f *adapterFixture) config(model *mocks.ScriptedClient, mem *memory.Memory)
 	return AgentConfig{Version: "1", Factory: func(ctx context.Context) (tools.OwnedRunnable[any, *builder.AgentOutput], error) {
 		var owned tools.OwnedRunnable[any, *builder.AgentOutput]
 		f.opened.Add(1)
-		b := builder.NewSimpleBuilder(model).WithAgentID("role").WithDurableScope("role").WithSessionID("session").WithSessionLog(f.log)
-		if mem != nil {
-			b = b.WithLongTermMemory(mem)
-		}
-		a, err := b.Build()
+		a, err := builder.Build(ctx, builder.Spec{Client: model,
+			Identity: builder.IdentityConfig{AgentID: "role", DurableScope: "role", SessionID: "session"},
+			Context:  builder.ContextConfig{SessionLog: f.log, LongTermMemory: mem}})
 		if err != nil {
 			return owned, err
 		}
@@ -162,7 +159,7 @@ func TestModelInterruptDefaultNeedsAttention(t *testing.T) {
 	require.ErrorIs(t, err, errAdapterCrash)
 	crash = false
 	_, err = a.Plan(ctx, PlanningInput{})
-	require.ErrorIs(t, err, agentErrors.ErrOperationAttention)
+	require.ErrorIs(t, err, durable.ErrOperationAttention)
 	require.Equal(t, 1, model.Calls())
 }
 func TestPlannerReplayIgnoresLiveBudgetChanges(t *testing.T) {

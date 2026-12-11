@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/tools"
@@ -21,7 +22,7 @@ func mergeCompatibilityFixture(t *testing.T) (State, Config, Dependencies, *atom
 	first, second := new(atomic.Int32), new(atomic.Int32)
 	d.Executor = graphExecutor(func(ctx context.Context, a Assignment) (TaskResult, error) {
 		if a.Task.ID == "t-000002" {
-			_, err := durable.AwaitInput(ctx, "merge-member-gate", []byte(`{"confirm":true}`), nil)
+			_, err := durable.Await(ctx, durable.WaitToken[json.RawMessage]("merge-member-gate"), json.RawMessage(`{"confirm":true}`), nil)
 			if err != nil {
 				return TaskResult{}, err
 			}
@@ -44,7 +45,7 @@ func TestMergeMemberManifestChangeRequiresNewRun(t *testing.T) {
 	}
 	ctx := tools.WithSessionID(t.Context(), "before-upgrade")
 	waiting, err := compileFixture(t, c, d, open()).Run(ctx, "old-run", s, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, waiting.Interrupts, 1)
 	require.Len(t, waiting.State.Accepted, 1)
 	require.Equal(t, int32(1), first.Load())
@@ -60,10 +61,10 @@ func TestMergeMemberManifestChangeRequiresNewRun(t *testing.T) {
 			g := compileFixture(t, migrated, d, open())
 			changedCtx := tools.WithSessionID(t.Context(), sessionID)
 			_, err := g.Snapshot(changedCtx, "old-run")
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 			require.ErrorContains(t, err, "checkpoint does not match versioned graph")
 			_, err = g.Resume(changedCtx, "old-run", resume)
-			require.True(t, agentErrors.IsCode(err, agentErrors.CodeStateValidation), "%v", err)
+			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
 			require.ErrorContains(t, err, "checkpoint does not match versioned graph")
 			require.Equal(t, int32(1), first.Load(), "rejected migration must not execute either wave")
 			require.Zero(t, second.Load())
@@ -78,7 +79,7 @@ func TestMergeMemberManifestChangeRequiresNewRun(t *testing.T) {
 
 	newCtx := tools.WithSessionID(t.Context(), "after-upgrade")
 	fresh, err := compileFixture(t, migrated, d, open()).Run(newCtx, "new-run", s, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, fresh.Interrupts, 1)
 	require.Equal(t, int32(2), first.Load(), "a new run executes its own first wave")
 	done, err := compileFixture(t, migrated, d, open()).Resume(newCtx, "new-run", workflow.ResumeRequest{Key: fresh.Interrupts[0].Key, Input: []byte("true")})
@@ -100,7 +101,7 @@ func TestMergeUnchangedMemberResumesWithoutRepeatingCommittedWave(t *testing.T) 
 	}
 	ctx := tools.WithSessionID(t.Context(), "stable-session")
 	waiting, err := compileFixture(t, c, d, open()).Run(ctx, "stable-run", s, "")
-	require.ErrorIs(t, err, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, waiting.Interrupts, 1)
 	require.Len(t, waiting.State.Accepted, 1)
 	done, err := compileFixture(t, c, d, open()).Resume(ctx, "stable-run", workflow.ResumeRequest{Key: waiting.Interrupts[0].Key, Input: []byte("true")})
