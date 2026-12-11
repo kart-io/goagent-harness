@@ -18,12 +18,12 @@ import (
 	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agenterrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
 	"github.com/kart-io/goagent/memory"
+	"github.com/kart-io/goagent/tools"
 )
 
 // LivePromptVersion identifies the public prompts used by all three live variants.
@@ -59,10 +59,17 @@ type liveTrial struct {
 	temperature float64
 }
 
-func (t liveTrial) agent(role, prompt string) (*builder.SimpleAgent, error) {
-	return builder.NewSimpleBuilder(t.client).WithAgentID(role).WithDurableScope(role).WithSessionID(t.input.Namespace).
-		WithSystemPrompt(prompt).WithMaxIterations(1).WithMaxTokens(1024).WithTemperature(t.temperature).
-		WithTokenEstimator(t.estimate).WithRequestError(1, builder.RetryTransient(1, nil)).Build()
+func (t liveTrial) agent(ctx context.Context, role, prompt string) (*builder.ConfigurableAgent, error) {
+	return builder.Build(ctx, builder.Spec{
+		Client:       t.client,
+		SystemPrompt: prompt,
+		Identity:     builder.IdentityConfig{AgentID: role, DurableScope: role, SessionID: t.input.Namespace},
+		Loop:         builder.LoopConfig{MaxIterations: 1, MaxRequestRecoveries: 1},
+		Model:        builder.ModelConfig{MaxTokens: 1024, Temperature: t.temperature, TemperatureSet: true, TokenEstimator: t.estimate},
+		Hooks: builder.HooksConfig{RequestErrorHooks: []builder.HookRule[builder.RequestErrorHook]{
+			{Spec: tools.HookSpec{Name: "retry-transient"}, Hook: builder.RetryTransient(1, nil)},
+		}},
+	})
 }
 
 func (t liveTrial) estimate(_ context.Context, req *llm.CompletionRequest, tools []interfaces.Tool) (int, error) {
@@ -78,13 +85,13 @@ func (t liveTrial) estimate(_ context.Context, req *llm.CompletionRequest, tools
 	// 每个 UTF-8 字节按一个 token 估算，再加消息封装开销与预留输出。
 	n := len(data) + 16*(1+len(actual.Messages)) + req.MaxTokens
 	if n > t.input.Limits.ContextTokens {
-		return 0, fmt.Errorf("估算上下文用量为 %d：%w", n, agenterrors.ErrModelBudgetExceeded)
+		return 0, fmt.Errorf("估算上下文用量为 %d：%w", n, budget.ErrModelBudgetExceeded)
 	}
 	return n, nil
 }
 
 // 取消后仍等到 Builder 关闭事件流，确保模型用量与日志已写完再读取账本。
-func liveRunnable(a *builder.SimpleAgent) core.Runnable[any, *builder.AgentOutput] {
+func liveRunnable(a *builder.ConfigurableAgent) core.Runnable[any, *builder.AgentOutput] {
 	return core.NewRunnableFunc(func(ctx context.Context, input any) (*builder.AgentOutput, error) {
 		events, err := a.ExecuteStream(ctx, input)
 		if err != nil {
@@ -117,7 +124,7 @@ func (t liveTrial) ask(ctx context.Context, role, prompt string, input any) (ans
 	if err != nil {
 		return "", err
 	}
-	a, err := t.agent(role, prompt)
+	a, err := t.agent(ctx, role, prompt)
 	if err != nil {
 		return "", err
 	}
@@ -199,7 +206,7 @@ func (e Live) Run(ctx context.Context, v Variant, input Input) (obs Observation,
 		err = errors.Join(err, fmt.Errorf("物理调用次数 %d 与账本计数 %d 不一致", physical, ledger.Root.ReservedRequests))
 	}
 	switch {
-	case errors.Is(err, agenterrors.ErrModelBudgetExceeded):
+	case errors.Is(err, budget.ErrModelBudgetExceeded):
 		obs.Outcome = "budget_exhausted"
 	case errors.Is(err, context.DeadlineExceeded):
 		obs.Outcome = "timeout"

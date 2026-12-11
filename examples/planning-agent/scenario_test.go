@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	p "github.com/kart-io/goagent-harness/planning"
-	agenterrors "github.com/kart-io/goagent/errors"
+	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/stretchr/testify/require"
 )
@@ -151,7 +151,7 @@ func TestWaitReopensCheckpointAndAnswersSameInterrupt(t *testing.T) {
 	require.NoError(t, err)
 	dir := t.TempDir()
 	waiting, err := runScenario(t.Context(), dir, initial, cfg, deps, "", nil)
-	require.ErrorIs(t, err, agenterrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, waiting.Interrupts, 1)
 	key := waiting.Interrupts[0].Key
 	require.NotEqual(t, waiting.Key, key)
@@ -161,7 +161,7 @@ func TestWaitReopensCheckpointAndAnswersSameInterrupt(t *testing.T) {
 	var rejected *workflow.ResumeRejectedError
 	require.ErrorAs(t, err, &rejected)
 	refreshed, err := runScenario(t.Context(), dir, initial, cfg, deps, "", nil)
-	require.ErrorIs(t, err, agenterrors.ErrApprovalRequired)
+	require.ErrorIs(t, err, durable.ErrApprovalRequired)
 	require.Len(t, refreshed.Interrupts, 1)
 	require.Equal(t, key, refreshed.Interrupts[0].Key)
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/tools"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,7 +18,7 @@ func TestWrapUpNoticesFinalStep(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 
 	model := &scriptModel{turns: []scriptTurn{call("c1", "glob", `{"pattern":"*"}`), say("已完成部分，测试未运行")}}
-	agent, err := Configure(builder.NewSimpleBuilder(model), asm).WithSessionID("s").WithMaxIterations(2).Build()
+	agent, err := builder.Build(context.Background(), Configure(builder.Spec{Client: model, Identity: builder.IdentityConfig{SessionID: "s"}, Loop: builder.LoopConfig{MaxIterations: 2}}, asm))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "改代码")
 	require.NoError(t, err)
@@ -50,13 +51,13 @@ func TestConfigureWiresRequestHooks(t *testing.T) {
 
 	var steps []int
 	var finals []bool
-	asm.Loop.Request = append(asm.Loop.Request, func(_ context.Context, r *builder.ModelRequest) error {
+	asm.Loop.Request = append(asm.Loop.Request, builder.HookRule[builder.RequestHook]{Spec: tools.HookSpec{Name: "test/request"}, Hook: func(_ context.Context, r *builder.ModelRequest) error {
 		steps = append(steps, r.Step)
 		finals = append(finals, r.Final)
 		return nil
-	})
+	}})
 	model := &scriptModel{turns: []scriptTurn{call("c1", "glob", `{"pattern":"*"}`), say("完成")}}
-	agent, err := Configure(builder.NewSimpleBuilder(model), asm).WithSessionID("s").WithMaxIterations(2).Build()
+	agent, err := builder.Build(context.Background(), Configure(builder.Spec{Client: model, Identity: builder.IdentityConfig{SessionID: "s"}, Loop: builder.LoopConfig{MaxIterations: 2}}, asm))
 	require.NoError(t, err)
 	_, err = agent.AsRunnable().Invoke(context.Background(), "做点事")
 	require.NoError(t, err)

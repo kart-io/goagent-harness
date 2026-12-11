@@ -34,7 +34,7 @@ func TestDefaultPolicyWithPipeline(t *testing.T) {
 	var asked atomic.Int32
 	outcome := tools.ApprovalAllowedSession
 	p := &tools.Pipeline{
-		Pre: []tools.PreHook{DefaultPolicy().Hook()},
+		Pre: []tools.PreRule{{Spec: tools.HookSpec{Name: "default-policy"}, Hook: DefaultPolicy().Hook()}},
 		Approver: tools.ApproverFunc(func(_ context.Context, req tools.ApprovalRequest) (tools.ApprovalResult, error) {
 			asked.Add(1)
 			return tools.ApprovalResult{Outcome: outcome, Feedback: "use make"}, nil

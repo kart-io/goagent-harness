@@ -7,7 +7,6 @@ import (
 
 	"github.com/kart-io/goagent/codec/json"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/stretchr/testify/require"
 )
@@ -54,9 +53,17 @@ func TestGoalClarificationConfirmationAcrossRestarts(t *testing.T) {
 	store, e := durable.NewFileStore(t.TempDir())
 	require.NoError(t, e)
 	snap, e := compileFixture(t, c, d, store).Run(t.Context(), "run", State{Request: req}, "")
-	require.ErrorIs(t, e, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, e, durable.ErrApprovalRequired)
 	q := snap.Interrupts[0]
 	require.Equal(t, "goal/questions/1", q.ID)
+	// 宿主按 JSON 对象读取等待信息，字节切片被编码成 base64 字符串时这里会失败。
+	var asked struct {
+		RequestDigest string `json:"request_digest"`
+		Round         int    `json:"round"`
+	}
+	require.NoError(t, json.Unmarshal(q.Info, &asked))
+	require.NotEmpty(t, asked.RequestDigest)
+	require.Equal(t, 1, asked.Round)
 	require.Equal(t, 1, snap.State.GoalRounds)
 	require.Equal(t, "1/scope", snap.State.Resolution.Questions[0].ID)
 	_, e = compileFixture(t, c, d, store).Resume(t.Context(), "run", workflow.ResumeRequest{Key: q.Key, Input: []byte("{}")})
@@ -68,12 +75,17 @@ func TestGoalClarificationConfirmationAcrossRestarts(t *testing.T) {
 	raw, e := json.Marshal(map[string]any{"request_digest": hash, "round": 1, "answers": []GoalAnswer{{QuestionID: "1/scope", Value: "报告"}}})
 	require.NoError(t, e)
 	snap, e = compileFixture(t, c, d, store).Resume(t.Context(), "run", workflow.ResumeRequest{Key: q.Key, Input: raw})
-	require.ErrorIs(t, e, agentErrors.ErrApprovalRequired)
+	require.ErrorIs(t, e, durable.ErrApprovalRequired)
 	require.Equal(t, 2, calls)
 	cand := snap.State.Resolution.Candidate
 	require.Equal(t, "host-goal", cand.ID)
 	require.Equal(t, 7, cand.Revision)
 	require.False(t, cand.Assumptions[0].Confirmed)
+	var confirm struct {
+		CandidateDigest string `json:"candidate_digest"`
+	}
+	require.NoError(t, json.Unmarshal(snap.Interrupts[0].Info, &confirm))
+	require.NotEmpty(t, confirm.CandidateDigest)
 	digest, e := GoalDigest(cand)
 	require.NoError(t, e)
 	raw, e = json.Marshal(map[string]any{"approved": true, "candidate_digest": digest})

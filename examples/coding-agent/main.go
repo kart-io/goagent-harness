@@ -141,10 +141,11 @@ func run(apiKey string) error {
 	if err != nil {
 		return err
 	}
-	agent, err := preset.Configure(builder.NewSimpleBuilder(client), asm).
-		WithSessionID("coding-demo").
-		WithMaxIterations(30).
-		Build()
+	agent, err := builder.Build(context.Background(), preset.Configure(builder.Spec{
+		Client:   client,
+		Identity: builder.IdentityConfig{SessionID: "coding-demo"},
+		Loop:     builder.LoopConfig{MaxIterations: 30},
+	}, asm))
 	if err != nil {
 		return err
 	}

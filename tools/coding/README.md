@@ -16,18 +16,19 @@ for _, t := range append(ws.Tools(), store.ReadTool()) {
 dispatcher, _ := tools.NewDispatcher(registry, tools.DispatchConfig{
     ReturnArgumentErrors: true,
     Pipeline: &tools.Pipeline{
-        Pre:      []tools.PreHook{coding.DefaultPolicy().Hook()},
+        Pre:      []tools.PreRule{{Spec: tools.HookSpec{Name: "policy"}, Hook: coding.DefaultPolicy().Hook()}},
         Approver: approver, // 命令行提示、IM 卡片……
-        Post:     []tools.PostHook{store.Hook()},
+        Post:     []tools.PostRule{{Spec: tools.HookSpec{Name: "spill"}, Hook: store.Hook()}},
     },
 })
 instructions, _ := ws.ProjectInstructions(ctx) // AGENTS.md、CLAUDE.md，拼进系统提示词
 
-agent, _ := builder.NewSimpleBuilder(client).
-    WithSessionID("session-1"). // 会话级批准按会话隔离
-    WithTools(dispatcher.Tools()...).
-    WithMaxIterations(30).
-    Build()
+agent, _ := builder.Build(ctx, builder.Spec{
+    Client:   client,
+    Identity: builder.IdentityConfig{SessionID: "session-1"}, // 会话级批准按会话隔离
+    Tools:    dispatcher.Tools(),
+    Loop:     builder.LoopConfig{MaxIterations: 30},
+})
 ```
 
 也可以用声明式配置组合上述各部分（工作区、沙箱、工具子集、权限、溢出），见 [`preset`](../../preset/README.md)。完整示例见 [examples/coding-agent](../../examples/coding-agent)：Agent 在临时仓库里运行测试、定位 bug、编辑代码并提交。

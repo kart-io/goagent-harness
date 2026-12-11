@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	ae "github.com/kart-io/goagent/errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
 	"unicode/utf8"
 
+	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/memory/memeval"
@@ -303,7 +303,7 @@ func ask(ctx context.Context, dir string, k Key, sys memeval.System, cs memeval.
 			row.Status = "grading_failed"
 		case errors.Is(runErr, context.DeadlineExceeded):
 			row.Status = "timeout"
-		case errors.Is(runErr, ae.ErrModelBudgetExceeded):
+		case errors.Is(runErr, budget.ErrModelBudgetExceeded):
 			row.Status = "budget_exhausted"
 		}
 		row.Error = runErr.Error()

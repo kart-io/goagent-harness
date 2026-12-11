@@ -101,8 +101,14 @@ func solve(inst Instance, dir string) error {
 	// Configure 的 3 次短重试扛不住服务端过载（503 too busy 常持续数十秒），之后按 5s 起、最长 60s 继续退避。
 	// 评测只取最终答复，流先输出几个字节再停住时同样可以重发。
 	longRetry := builder.RetryTransient(20, func(retry int) time.Duration { return min(5*time.Second<<max(retry-4, 0), time.Minute) })
-	agent, err := preset.Configure(builder.NewSimpleBuilder(timed), asm).WithRequestError(20, longRetry).WithReplayablePartialOutput().WithMaxTokens(maxTokens).
-		WithSessionID(inst.InstanceID).WithMaxIterations(*maxIter).WithTimeout(*timeout).Build()
+	spec := preset.Configure(builder.Spec{
+		Client:   timed,
+		Identity: builder.IdentityConfig{SessionID: inst.InstanceID},
+		Loop:     builder.LoopConfig{MaxIterations: *maxIter, Timeout: *timeout, ReplayablePartialOutput: true, MaxRequestRecoveries: 20},
+		Model:    builder.ModelConfig{MaxTokens: maxTokens},
+	}, asm)
+	spec.Hooks.RequestErrorHooks = append(spec.Hooks.RequestErrorHooks, builder.HookRule[builder.RequestErrorHook]{Spec: tools.HookSpec{Name: "swebench/long-retry"}, Hook: longRetry})
+	agent, err := builder.Build(context.Background(), spec)
 	if err != nil {
 		return err
 	}

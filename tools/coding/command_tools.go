@@ -16,7 +16,7 @@ import (
 
 const maxLogCount = 100
 
-// commandTool 经 DispatchTimeoutProvider 向 Dispatcher 声明比命令超时略长的时限，
+// commandTool 经 Descriptor 的 Timeout 向 Dispatcher 声明比命令超时略长的时限，
 // 让工具自己先报告超时并带回已产生的输出。
 type commandTool struct {
 	*tools.BaseTool
@@ -35,7 +35,11 @@ func (t *commandTool) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 1}
 }
 
-func (t *commandTool) DispatchTimeout() time.Duration { return t.timeout + 10*time.Second }
+func (t *commandTool) Descriptor() interfaces.ToolMetadata {
+	meta := t.BaseTool.Descriptor()
+	meta.Timeout = t.timeout + 10*time.Second
+	return meta
+}
 
 func (w *Workspace) commandTool(name, desc, schema string, run func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error)) interfaces.Tool {
 	return &commandTool{BaseTool: tools.NewBaseTool(name, desc, schema, run), timeout: w.commandTimeout}

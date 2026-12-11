@@ -13,7 +13,9 @@ import (
 
 type timedTool struct{ *tools.BaseTool }
 
-func (t timedTool) DispatchTimeout() time.Duration { return time.Hour }
+func (t timedTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{Timeout: time.Hour, ReadOnly: true, Danger: interfaces.DangerHigh, IntentVersion: "v3"}
+}
 func TestDecorateToolsSchemaAndTimeout(t *testing.T) {
 	b := tools.NewBaseTool("run_command", "run", `{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) { return nil, nil })
 	input := []interfaces.Tool{timedTool{b}}
@@ -21,9 +23,8 @@ func TestDecorateToolsSchemaAndTimeout(t *testing.T) {
 	if out[0] == input[0] {
 		t.Fatal("no wrapper")
 	}
-	if out[0].(tools.DispatchTimeoutProvider).DispatchTimeout() != time.Hour {
-		t.Fatal("lost timeout")
-	}
+	// 装饰只改参数模式，被包装工具的全部元数据都要保留。
+	require.Equal(t, input[0].(timedTool).Descriptor(), interfaces.DescribeTool(out[0]))
 	var schema map[string]any
 	if e := json.Unmarshal([]byte(out[0].ArgsSchema()), &schema); e != nil {
 		t.Fatal(e)
@@ -79,7 +80,9 @@ func (t durableSchemaTool) DurableOperationPolicy() durable.OperationPolicy { re
 
 type timedDurableSchemaTool struct{ durableSchemaTool }
 
-func (t timedDurableSchemaTool) DispatchTimeout() time.Duration { return 17 * time.Second }
+func (t timedDurableSchemaTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{Timeout: 17 * time.Second, Danger: interfaces.DangerMedium}
+}
 func TestDecorateToolsPreservesExplicitDurablePolicy(t *testing.T) {
 	reconcile := func(context.Context) (json.RawMessage, bool, error) { return json.RawMessage(`"confirmed"`), true, nil }
 	policy := durable.OperationPolicy{MaxAttempts: 7, RetryFailed: true, Resumable: true, Reconcile: reconcile}
@@ -97,9 +100,7 @@ func TestDecorateToolsPreservesExplicitDurablePolicy(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, found)
 		require.JSONEq(t, `"confirmed"`, string(value))
-		if timeout, ok := tool.(tools.DispatchTimeoutProvider); ok {
-			require.Equal(t, timeout.DispatchTimeout(), decorated.(tools.DispatchTimeoutProvider).DispatchTimeout())
-		}
+		require.Equal(t, interfaces.DescribeTool(tool), interfaces.DescribeTool(decorated))
 	}
 	plain := DecorateTools([]interfaces.Tool{base})[0]
 	_, ok := plain.(tools.DurablePolicyProvider)

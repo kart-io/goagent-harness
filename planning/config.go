@@ -1,7 +1,6 @@
 package planning
 
 import (
-	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -108,6 +107,5 @@ func validateMemberConfig(member Member) error {
 }
 
 func configError(format string, args ...any) error {
-	return agentErrors.New(agentErrors.CodeInvalidConfig, fmt.Sprintf(format, args...)).
-		WithComponent("planning").WithOperation("validate_config").WithContext("config_key", "normalize_config")
+	return agentErrors.Newf(agentErrors.KindInvalidConfig, format, args...)
 }

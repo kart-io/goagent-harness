@@ -12,12 +12,17 @@ import (
 )
 
 func (f planningGraph) parallel() workflow.ParallelConfig[State] {
-	p := workflow.ParallelConfig[State]{Clone: State.Clone, Merge: func(_ context.Context, s State, branches []State) (State, error) {
+	p := workflow.ParallelConfig[State]{Clone: State.Clone, Merge: func(_ context.Context, s State, branches []workflow.BranchResult[State]) (State, error) {
 		if s.Wave == nil || len(s.Wave.Assignments) > len(branches) {
 			return s, fmt.Errorf("冻结批次与槽数不符")
 		}
 		n := s.Clone()
-		for slot, b := range branches {
+		for slot, r := range branches {
+			// 零值 Completion 要求全部分支成功才合并，这里兜底防止策略被改后静默吞掉失败。
+			if r.Err != nil {
+				return s, r.Err
+			}
+			b := r.Value
 			if slot >= len(s.Wave.Assignments) {
 				if len(b.WaveResults) != 0 {
 					return s, fmt.Errorf("空槽出现结果")

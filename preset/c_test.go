@@ -105,7 +105,7 @@ func codingPreset(extra string) Source {
 
 func run(t *testing.T, asm *Assembly, model *scriptModel, session, input string) (string, error) {
 	t.Helper()
-	agent, err := Configure(builder.NewSimpleBuilder(model), asm).WithSessionID(session).WithMaxIterations(8).Build()
+	agent, err := builder.Build(context.Background(), Configure(builder.Spec{Client: model, Identity: builder.IdentityConfig{SessionID: session}, Loop: builder.LoopConfig{MaxIterations: 8}}, asm))
 	require.NoError(t, err)
 	out, err := agent.AsRunnable().Invoke(context.Background(), input)
 	if err != nil {

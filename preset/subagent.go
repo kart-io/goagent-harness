@@ -14,6 +14,7 @@ import (
 	"github.com/kart-io/goagent-harness/effects"
 	"github.com/kart-io/goagent-harness/sandbox"
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/core/budget"
 
 	"github.com/kart-io/goagent/core/durable"
 	agentErrors "github.com/kart-io/goagent/errors"
@@ -203,9 +204,11 @@ func (resumableSubagentTool) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 3, Resumable: true}
 }
 
-func (t *subagentTool) Name() string                   { return t.name }
-func (t *subagentTool) Description() string            { return t.description }
-func (t *subagentTool) DispatchTimeout() time.Duration { return t.timeout }
+func (t *subagentTool) Name() string        { return t.name }
+func (t *subagentTool) Description() string { return t.description }
+func (t *subagentTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{Timeout: t.timeout}
+}
 func (t *subagentTool) ArgsSchema() string {
 	return `{"type":"object","properties":{"task":{"type":"string","description":"交给子 Agent 的任务，须包含完成任务所需的全部上下文"}},"required":["task"],"additionalProperties":false}`
 }
@@ -238,7 +241,7 @@ func (t *subagentTool) Invoke(ctx context.Context, input *interfaces.ToolInput) 
 // 等待审批（须穿透到外层）与 panic 仍中止父 Agent。
 func childFailureRecoverable(ctx context.Context, err error) bool {
 	var panicErr *agentErrors.PanicError
-	return ctx.Err() == nil && durable.Waits(err) == nil && !errors.Is(err, agentErrors.ErrModelBudgetExceeded) && !errors.As(err, &panicErr)
+	return ctx.Err() == nil && durable.Waits(err) == nil && !errors.Is(err, budget.ErrModelBudgetExceeded) && !errors.As(err, &panicErr)
 }
 
 func (t *subagentTool) ownerOf(ctx context.Context) string {
@@ -506,13 +509,14 @@ func releaseSandbox(registry *sandbox.Registry) func(context.Context, background
 // BuilderRunner 返回用 builder 运行子 Agent 的 Host.RunAgent：client 为模型，maxIterations 为子 Agent 的最大轮数。
 func BuilderRunner(client llm.Client, maxIterations int) func(context.Context, *Assembly, string) (string, error) {
 	return func(ctx context.Context, asm *Assembly, task string) (string, error) {
-		b := Configure(builder.NewSimpleBuilder(client), asm).WithMaxIterations(maxIterations)
+		spec := Configure(builder.Spec{Client: client, Loop: builder.LoopConfig{MaxIterations: maxIterations}}, asm)
 		if durable.HasJournal(ctx) {
 			// 只有后台子工作带日志；执行键已区分每个 child，范围名固定即可。
 			// 没有人在等它重新发起，重启后要自己继续，代价是被打断的请求可能重复计费，由预算兜底。
-			b = b.WithDurableScope("subagent").WithInterruptedModelResends(2)
+			spec.Identity.DurableScope = "subagent"
+			spec.Loop.InterruptedModelResends = 2
 		}
-		agent, err := b.Build()
+		agent, err := builder.Build(ctx, spec)
 		if err != nil {
 			return "", err
 		}

@@ -240,10 +240,11 @@ func run(apiKey string) error {
 	}
 	defer func() { _ = asm.Close() }()
 
-	agent, err := preset.Configure(builder.NewSimpleBuilder(client), asm).
-		WithSessionID("plan-demo").
-		WithMaxIterations(30).
-		Build()
+	agent, err := builder.Build(context.Background(), preset.Configure(builder.Spec{
+		Client:   client,
+		Identity: builder.IdentityConfig{SessionID: "plan-demo"},
+		Loop:     builder.LoopConfig{MaxIterations: 30},
+	}, asm))
 	if err != nil {
 		return err
 	}

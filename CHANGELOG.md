@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- **破坏性**：依赖升级到 GoAgent `v0.68.0`。`preset.Configure` 改为 `Configure(builder.Spec, *Assembly) builder.Spec`，由宿主调用 `builder.Build(ctx, spec)`；`preset.Loop` 的字段改为 `builder.HookRule` 切片。`Assembler.AddPreStep`、`AddRequest`、`AddRequestError`、`AddTurnStopping`、`AddPreHook`、`AddPostHook` 签名不变，钩子名按 preset、组件与登记顺序生成（如 `coder/plan/pre-step#1`），会话授权依此名持久化；策略钩子名为 `<scope>/policy`，宿主追加的钩子不得与这些名字重名。钩子名进入持久意图，升级前开始的 durable 运行无法在新版本上续跑。新增常量 `RetryTransientHook`。
+- 工具超时与持久意图版本改由 `Descriptor()` 声明，`permissions`、`planning-members`、`subagent` 与编码命令工具的包装转发被包装工具的元数据。
+- 修复 `planning-members`：GoAgent 的 Pipeline 在建 Dispatcher 时固定调用前钩子，规划成员改为在建 Dispatcher 前拒绝工具替代；此前在装配后改写钩子，升级后不再生效。孙级 Agent 继承的父钩子同样拒绝替代。
+- `integration/postgres` 测试改用 `durable.ErrLeaseLost`，依赖固定到适配 `v0.68.0` 的 contrib `durable/pgstore` 伪版本 `v0.9.1-0.20261211072804-878aac872bcf`。
+
 - 新增实验性 `planning`：结构化目标与澄清、固定槽DAG执行、证据验收、有界重规划和持久恢复；默认单槽，资源与权限由宿主声明。
 - 新增 `planning-members` 和受信成员装配，保留journal与根预算，继承父权限及沙箱限制；本轮拒绝嵌套subagent和显式工具替代，效果未知时转核对而非重写。
 - 新增离线规划案例、预登记任务评估和记忆布局消融适配。离线通过只表示工程契约成立，不代表模型质量或成本收益。详见[规划指南](planning/README_CN.md)与[示例](examples/planning-agent/README_CN.md)。

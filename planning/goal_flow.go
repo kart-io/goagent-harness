@@ -230,7 +230,7 @@ func (f planningGraph) clarify(ctx context.Context, s State) (State, error) {
 	if e != nil {
 		return s, e
 	}
-	raw, e := durable.AwaitInput(ctx, fmt.Sprintf("goal/questions/%d", s.GoalRounds), info, func(raw json.RawMessage) error { _, e := parseAnswers(raw, s, f.cfg, d); return e })
+	raw, e := durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("goal/questions/%d", s.GoalRounds)), json.RawMessage(info), func(raw json.RawMessage) error { _, e := parseAnswers(raw, s, f.cfg, d); return e })
 	if e != nil {
 		return s, e
 	}
@@ -253,7 +253,7 @@ func (f planningGraph) confirm(ctx context.Context, s State) (State, error) {
 		Digest   string `json:"candidate_digest"`
 		Approved *bool  `json:"approved"`
 	}
-	raw, e := durable.AwaitInput(ctx, fmt.Sprintf("goal/confirm/%d", s.GoalRounds), info, func(raw json.RawMessage) error {
+	raw, e := durable.Await(ctx, durable.WaitToken[json.RawMessage](fmt.Sprintf("goal/confirm/%d", s.GoalRounds)), json.RawMessage(info), func(raw json.RawMessage) error {
 		var a approval
 		if e := DecodeCandidate(raw, &a); e != nil {
 			return e

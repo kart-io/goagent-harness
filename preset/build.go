@@ -72,12 +72,14 @@ type buildOptions struct {
 	template bool
 	// childSandboxes 把本次装配分配的托管沙箱交给一个后台子工作。
 	childSandboxes *childSandboxes
+	// wrapPre 在 Dispatcher 建成前包装全部调用前钩子：Pipeline 建成后不再读取 Pre。
+	wrapPre func(tools.PreHook) tools.PreHook
 }
 
 // parentScope 是父 Agent 的权限：子 Agent 的调用同样要经过父 Agent 的调用前钩子与守卫，权限因此不超过父 Agent。
 type parentScope struct {
 	network      *bool
-	pre          []tools.PreHook
+	pre          []tools.PreRule
 	guards       []tools.Guard
 	sandbox      Sandbox
 	denyApproval bool
@@ -135,10 +137,10 @@ type contribution struct {
 	info    map[string]string
 	prompts []string
 	tools   []interfaces.Tool
-	pre     []tools.PreHook
+	pre     []tools.PreRule
 	guards  []tools.Guard
 	around  []tools.Around
-	post    []tools.PostHook
+	post    []tools.PostRule
 	loop    Loop
 }
 
@@ -168,7 +170,10 @@ func (a *Assembler) AddPrompt(text string) { a.slot().prompts = append(a.slot().
 func (a *Assembler) AddTools(ts ...interfaces.Tool) { a.slot().tools = append(a.slot().tools, ts...) }
 
 // AddPreHook 追加调用前钩子。
-func (a *Assembler) AddPreHook(h tools.PreHook) { a.slot().pre = append(a.slot().pre, h) }
+func (a *Assembler) AddPreHook(h tools.PreHook) {
+	c := a.slot()
+	c.pre = append(c.pre, tools.PreRule{Spec: a.hookSpec("pre", len(c.pre)), Hook: h})
+}
 
 // AddGuard 追加守卫。
 func (a *Assembler) AddGuard(g tools.Guard) { a.slot().guards = append(a.slot().guards, g) }
@@ -177,7 +182,10 @@ func (a *Assembler) AddGuard(g tools.Guard) { a.slot().guards = append(a.slot().
 func (a *Assembler) AddAround(w tools.Around) { a.slot().around = append(a.slot().around, w) }
 
 // AddPostHook 追加调用后钩子。
-func (a *Assembler) AddPostHook(h tools.PostHook) { a.slot().post = append(a.slot().post, h) }
+func (a *Assembler) AddPostHook(h tools.PostHook) {
+	c := a.slot()
+	c.post = append(c.post, tools.PostRule{Spec: a.hookSpec("post", len(c.post)), Hook: h})
+}
 
 // AddRules 追加权限规则，全部组件的规则合并为一个策略（Deny > Ask > Allow）。
 // checked 为真时 Build 检查规则引用的工具存在，用于用户书写的规则。
@@ -455,7 +463,7 @@ func (a *Assembler) publish(cfgs []any) (*Assembly, error) {
 	}
 	// 宿主基线：没有任何规则匹配的调用需要审批，不会因漏配权限组件而全放行。
 	pol := &policy.Policy{Rules: a.rules, Default: policy.Ask, SessionTools: a.sessionTools}
-	pipeline.Pre = append([]tools.PreHook{pol.Hook()}, pipeline.Pre...)
+	pipeline.Pre = append([]tools.PreRule{{Spec: tools.HookSpec{Name: a.scopedName("policy")}, Hook: pol.Hook()}}, pipeline.Pre...)
 	if parent := a.opts.parent; parent != nil {
 		pipeline.Pre = append(slices.Clone(parent.pre), pipeline.Pre...)
 		pipeline.Guards = append(slices.Clone(parent.guards), pipeline.Guards...)
@@ -474,6 +482,11 @@ func (a *Assembler) publish(cfgs []any) (*Assembly, error) {
 	}
 	if a.controller != nil {
 		loop.PromptContexts = append(loop.PromptContexts, a.sandboxPromptContext())
+	}
+	if wrap := a.opts.wrapPre; wrap != nil {
+		for i := range pipeline.Pre {
+			pipeline.Pre[i].Hook = wrap(pipeline.Pre[i].Hook)
+		}
 	}
 	cfg := a.host.Dispatch
 	cfg.Pipeline = pipeline

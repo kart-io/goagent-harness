@@ -18,7 +18,6 @@ import (
 
 	p "github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent/core/durable"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/testing/mocks"
 	"github.com/kart-io/goagent/workflow"
 	"github.com/stretchr/testify/require"
@@ -184,7 +183,7 @@ func childPlanningProcess(t *testing.T, dir, mode, phase string) {
 			return p.TaskResult{}, ctx.Err()
 		}
 		if mode == "waits" || mode == "branch" && a.Slot == 1 {
-			if _, e := durable.AwaitInput(ctx, "release", []byte(`{"prompt":"继续"}`), nil); e != nil {
+			if _, e := durable.Await(ctx, durable.WaitToken[json.RawMessage]("release"), json.RawMessage(`{"prompt":"继续"}`), nil); e != nil {
 				return p.TaskResult{}, e
 			}
 		}
@@ -224,12 +223,12 @@ func childPlanningProcess(t *testing.T, dir, mode, phase string) {
 	g := h.graph(t, c, d)
 	if phase == "first" {
 		snap, e := g.Run(h.ctx, planningRoot, s, "")
-		require.ErrorIs(t, e, agentErrors.ErrApprovalRequired)
+		require.ErrorIs(t, e, durable.ErrApprovalRequired)
 		if mode == "waits" {
 			require.Len(t, snap.Interrupts, 2)
 			key := snap.Interrupts[1].Key
 			snap, e = g.Resume(h.ctx, planningRoot, workflow.ResumeRequest{Key: snap.Interrupts[0].Key, Input: []byte("true")})
-			require.ErrorIs(t, e, agentErrors.ErrApprovalRequired)
+			require.ErrorIs(t, e, durable.ErrApprovalRequired)
 			require.Len(t, snap.Interrupts, 1)
 			require.Equal(t, key, snap.Interrupts[0].Key)
 		}

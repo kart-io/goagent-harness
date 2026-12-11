@@ -15,9 +15,10 @@ if errors.As(err, &trustErr) {
 defer asm.Close()
 
 // 系统提示词、工具与组件贡献的循环扩展点（计划模式、压缩、Claude Code 的提交与停止钩子）
-agent, _ := preset.Configure(builder.NewSimpleBuilder(client), asm).
-    WithSessionID(sessionID).
-    Build()
+agent, _ := builder.Build(ctx, preset.Configure(builder.Spec{
+    Client:   client,
+    Identity: builder.IdentityConfig{SessionID: sessionID},
+}, asm))
 ```
 
 完整示例见 [examples/coding-agent](../examples/coding-agent)。
@@ -311,7 +312,7 @@ func init() {
 }
 ```
 
-循环扩展点经 `AddPreStep`、`AddRequest`、`AddRequestError`、`AddTurnStopping`、`AddPromptSection`、`AddPromptContext` 贡献，由 `Configure` 交给 Builder。`AddRequest` 的钩子可按 `ModelRequest.Step`、`Final` 修改推理强度或换模型；持久运行中它的结果不入日志，必须是确定性的。`PromptContext` 能看到 `PromptScope.Final` 与 `Deadline`。
+循环扩展点经 `AddPreStep`、`AddRequest`、`AddRequestError`、`AddTurnStopping`、`AddPromptSection`、`AddPromptContext` 贡献，由 `Configure` 追加到 `builder.Spec` 的钩子与提示词中，钩子名按 preset、组件与登记顺序生成（如 `coder/plan/pre-step#1`），重复装配时不变，会话授权依此名持久化。`Configure` 还追加名为 `RetryTransientHook` 的瞬时错误重试并开启工具错误回传；宿主自带的钩子不能与这些名字重复。`AddRequest` 的钩子可按 `ModelRequest.Step`、`Final` 修改推理强度或换模型；持久运行中它的结果不入日志，必须是确定性的。`PromptContext` 能看到 `PromptScope.Final` 与 `Deadline`。
 
 秘密只能经 `Secret` 或 `Value`（字面量或 `{secret: NAME}`）类型的字段引用，Build 时用 `a.Secret`/`a.Value` 解析；`Dump`、错误与 `Assembly.Manifest` 中只出现引用。`Manifest.Digest()` 覆盖组件配置与版本、工具 schema、提示词与工作区，可用于在恢复持久运行前核对执行语义。
 

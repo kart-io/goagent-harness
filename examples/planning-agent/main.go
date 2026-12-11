@@ -12,7 +12,6 @@ import (
 	p "github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
-	agenterrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/execution"
 	"github.com/kart-io/goagent/workflow"
 )
@@ -89,7 +88,7 @@ func runCLI() error {
 		return err
 	}
 	snap, err := runScenario(context.Background(), *dir, initial, cfg, deps, *key, json.RawMessage(*answer))
-	if err != nil && (!errors.Is(err, agenterrors.ErrApprovalRequired) || snap == nil || !snap.Waiting) {
+	if err != nil && (!errors.Is(err, durable.ErrApprovalRequired) || snap == nil || !snap.Waiting) {
 		return err
 	}
 	encoder := json.NewEncoder(os.Stdout)

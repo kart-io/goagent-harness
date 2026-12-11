@@ -146,7 +146,7 @@ func (kind offlineScenario) Execute(ctx context.Context, a p.Assignment) (p.Task
 		if err != nil {
 			return p.TaskResult{}, err
 		}
-		_, err = durable.AwaitInput(ctx, "confirm-report", info, func(raw json.RawMessage) error {
+		_, err = durable.Await(ctx, durable.WaitToken[json.RawMessage]("confirm-report"), json.RawMessage(info), func(raw json.RawMessage) error {
 			if !bytes.Equal(bytes.TrimSpace(raw), []byte("true")) {
 				return fmt.Errorf("answer must be the JSON boolean true")
 			}

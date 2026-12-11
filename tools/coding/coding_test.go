@@ -258,9 +258,7 @@ func TestRunCommand(t *testing.T) {
 	_, err = call(t, w, ToolRunCommand, map[string]any{"command": "pwd", "work_dir": "sub/x.txt"})
 	require.Error(t, err)
 
-	provider, ok := toolByName(t, w, ToolRunCommand).(tools.DispatchTimeoutProvider)
-	require.True(t, ok)
-	require.Greater(t, provider.DispatchTimeout(), time.Second)
+	require.Greater(t, interfaces.DescribeTool(toolByName(t, w, ToolRunCommand)).Timeout, time.Second)
 }
 
 func TestRunCommandParentCancel(t *testing.T) {

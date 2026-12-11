@@ -7,7 +7,7 @@
 | `github.com/kart-io/goagent/harness/preset` | `github.com/kart-io/goagent-harness/preset` |
 | `github.com/kart-io/goagent/tools/coding` | `github.com/kart-io/goagent-harness/tools/coding` |
 
-`preset.Configure`、`Load`、`Build`、`Assembly` 和编码工具 API 保持原有行为，迁移时改写 import。
+`Load`、`Build`、`Assembly` 和编码工具 API 保持原有行为，迁移时改写 import；`preset.Configure` 已改为返回 `builder.Spec`，见 [CHANGELOG](../CHANGELOG.md)。
 配置文件仍为 `~/.goagent/agents.yml`、`.goagent/agents.yml` 和 `.goagent/agents.local.yml`，本次不更改配置语法与存储位置。
 
 ## 保留在 GoAgent

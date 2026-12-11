@@ -601,7 +601,7 @@ A0（`2fc040b`）：Pipeline 裁决聚合与按钩子记录授权；`tools/polic
 
 ### 14.17 C 期实施记录（2026-10-30）
 
-基于第二阶段的循环扩展点实现：`claude-code-hooks` 的 `UserPromptSubmit`、`Stop`、`SessionStart`，`plan-mode` 与 `compaction` 组件。组件经 `Assembler.AddPreStep` 等贡献扩展点，装配结果的 `Loop` 由 `preset.Configure` 交给 Builder。
+基于第二阶段的循环扩展点实现：`claude-code-hooks` 的 `UserPromptSubmit`、`Stop`、`SessionStart`，`plan-mode` 与 `compaction` 组件。组件经 `Assembler.AddPreStep` 等贡献扩展点，装配结果的 `Loop` 由 `preset.Configure` 写入 `builder.Spec`。
 
 | 设计 / 参考 | 实施 | 原因 |
 |---|---|---|
