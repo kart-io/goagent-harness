@@ -76,8 +76,8 @@ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aN
 github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
 github.com/invopop/jsonschema v0.14.0 h1:MHQqLhvpNUZfw+hM3AZDYK7jxO8FZoQeQM77g8iyZjg=
 github.com/invopop/jsonschema v0.14.0/go.mod h1:ygm6C2EaVNMBDPpaPlnOA2pFAxBnxGjFlMZABxm9n2I=
-github.com/kart-io/goagent v0.68.0 h1:FHTidnS6OyGVZFU/JWDWAViHbfaYEqBlYcAfNXj8tkc=
-github.com/kart-io/goagent v0.68.0/go.mod h1:oBzhvgsSQZR58YG3GTX3AzqbWW5oIUoXdF1fYnQjb4M=
+github.com/kart-io/goagent v0.72.0 h1:vIAsIW7zaKcjJOwG6ar+RY4+W+gTYZtiLDEOFeLW1tc=
+github.com/kart-io/goagent v0.72.0/go.mod h1:oBzhvgsSQZR58YG3GTX3AzqbWW5oIUoXdF1fYnQjb4M=
 github.com/klauspost/compress v1.20.5 h1:rJj5VjH4xQxbnLphg6eqUcDxRFCw1jpMdDY9qXlrwSs=
 github.com/klauspost/compress v1.20.5/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
 github.com/kr/pretty v0.3.1 h1:flRD4NNwYAUpkphVc1HcthR4KEIFJ65n8Mw5qdRn3LE=
