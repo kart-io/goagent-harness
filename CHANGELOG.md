@@ -3,6 +3,7 @@
 ## 未发布
 
 - **破坏性**：依赖升级到 GoAgent `v0.75.0`。`coding.NewWorkspace` 的默认本地执行器不再把宿主的全部环境变量交给命令，只继承 `PATH`、`LANG`、`LC_ALL`、`TZ`、`TMPDIR`；依赖 `HOME`（Go 构建缓存、`~/.gitconfig`）或 git 身份变量的命令，宿主须用 `coding.WithExecutor(env.LocalExecutor{Root: root, Env: ...})` 声明。经 `preset` 装配的工作区走 `sandbox.Executor`，仍只继承 `PATH`、`LANG`、`LC_ALL`、`TZ` 与 `envAllowlist`（不含 `TMPDIR`），不受影响。`integration/postgres` 同步升级。
+- **行为变化**（随 GoAgent `v0.74.0`）：既未声明 `ReadOnly`、也没有自带 `DurableOperationPolicy` 的工具，调用已开始但未完成时，durable 崩溃恢复后不再自动重跑，返回 `durable.ErrOperationAttention` 等待核对；已完成的调用仍从日志回放。`read_file`、`glob`、`grep` 声明了 `ReadOnly`，恢复后照常重跑；运行被其他工具的不可信输出污点后，调用这三个工具也不需要审批。宿主不要把 `tools/middleware` 的结果缓存套在编码工具上：它会缓存这三个工具的结果，`read_file` 命中缓存时不更新已读版本，文件被改动后 `edit_file` 会一直以“读后被改”被拒，重读也无法解除。`todo_write`、计划模式与 git 工具不是只读，保持原样。
 - **破坏性**：依赖升级到 GoAgent `v0.68.0`。`preset.Configure` 改为 `Configure(builder.Spec, *Assembly) builder.Spec`，由宿主调用 `builder.Build(ctx, spec)`；`preset.Loop` 的字段改为 `builder.HookRule` 切片。`Assembler.AddPreStep`、`AddRequest`、`AddRequestError`、`AddTurnStopping`、`AddPreHook`、`AddPostHook` 签名不变，钩子名按 preset、组件与登记顺序生成（如 `coder/plan/pre-step#1`），会话授权依此名持久化；策略钩子名为 `<scope>/policy`，宿主追加的钩子不得与这些名字重名。钩子名进入持久意图，升级前开始的 durable 运行无法在新版本上续跑。新增常量 `RetryTransientHook`。
 - **破坏性**：GoAgent 把审批答复记在运行日志中，后台子 Agent 已批准的调用在重启后回放答复、附着到仍在运行的命令，不再重新审批；不再有重启后被拒即终止命令的行为。
 - 工具超时与持久意图版本改由 `Descriptor()` 声明，`permissions`、`planning-members`、`subagent` 与编码命令工具的包装转发被包装工具的元数据。

@@ -98,3 +98,5 @@ GOAGENT_CODING_DOCKER_IMAGE=alpine:3 go test -run Docker ./tools/coding/
 ## 持久调用的未知结果
 
 编码命令与文件修改工具为同一 journal/CallID 设置 MaxAttempts=1，权限/schema 装饰器保留该策略。首次 ErrUnconfirmed 保持错误；持久恢复遇到失败记录返回 ErrOperationAttention，不重新执行副作用。正常完成的结果仍可从日志回放。确需再次发起操作时，宿主先核对实际结果，再明确安排新调用；换 CallID 不自动证明重试安全。
+
+`read_file`、`glob`、`grep` 声明了 `ReadOnly`：中断后恢复时自动重跑，运行被不可信输出污点后调用它们也不需要审批（工作区文件内容视为可信，需要污点语义的宿主用 `MetadataOverrides` 登记）。不要把 `tools/middleware` 的结果缓存套在这些工具上：`read_file` 命中缓存时不更新已读版本，文件被改动后 `edit_file` 会一直被拒，重读也无法解除。

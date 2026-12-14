@@ -261,6 +261,16 @@ func TestRunCommand(t *testing.T) {
 	require.Greater(t, interfaces.DescribeTool(toolByName(t, w, ToolRunCommand)).Timeout, time.Second)
 }
 
+// 只读声明决定崩溃恢复后能否自动重跑、污点审批与结果缓存，只给没有副作用的工具。
+func TestToolsReadOnlyMetadata(t *testing.T) {
+	readOnly := map[string]bool{ToolReadFile: true, ToolGlob: true, ToolGrep: true}
+	for _, tool := range newTestWorkspace(t).Tools() {
+		t.Run(tool.Name(), func(t *testing.T) {
+			require.Equal(t, readOnly[tool.Name()], interfaces.DescribeTool(tool).ReadOnly)
+		})
+	}
+}
+
 func TestRunCommandEnvironment(t *testing.T) {
 	t.Setenv("HARNESS_TEST_SECRET", "host-value")
 	root := t.TempDir()

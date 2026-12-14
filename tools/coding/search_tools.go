@@ -168,7 +168,7 @@ func newGlobTool(w *Workspace) interfaces.Tool {
 				files[i] = h.rel
 			}
 			return resp.Success(map[string]any{"files": files, "count": len(files), "truncated": truncated}, nil)
-		})
+		}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
 }
 
 type grepMatch struct {
@@ -263,5 +263,5 @@ func newGrepTool(w *Workspace) interfaces.Tool {
 				return resp.ExecutionError("grep failed", nil, err)
 			}
 			return resp.Success(map[string]any{"matches": matches, "count": len(matches), "truncated": truncated}, nil)
-		})
+		}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
 }
