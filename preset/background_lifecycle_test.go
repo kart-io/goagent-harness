@@ -18,6 +18,7 @@ import (
 	"github.com/kart-io/goagent-harness/sandbox"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/harness/env"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -457,6 +458,8 @@ func TestBackgroundStatusToolIsScopedToOwner(t *testing.T) {
 	tool := byToolName(asm)["agent_worker"]
 	status := byToolName(asm)["agent_worker_status"]
 	require.NotNil(t, status)
+	require.True(t, interfaces.DescribeTool(status).ReadOnly, "查询状态是只读调用")
+	require.False(t, interfaces.DescribeTool(tool).ReadOnly, "启动子工作不是只读调用")
 	_, err = tool.Invoke(owner, &interfaces.ToolInput{ExecutionKey: "child", Args: map[string]any{"task": "x"}})
 	require.NoError(t, err)
 	waitChild(t, m, "child", background.StatusCompleted)
@@ -483,6 +486,44 @@ func TestBackgroundStatusToolIsScopedToOwner(t *testing.T) {
 		return o
 	}())
 	require.Equal(t, missing, denied, "不泄露其他所有者的子工作是否存在")
+}
+
+// 运行读过不可信来源后，启动子工作要审批，查询状态不用。
+func TestBackgroundStatusToolSkipsTaintApproval(t *testing.T) {
+	var log noticeLog
+	m := fastManager(t, t.TempDir(), log.add)
+	var asked atomic.Int32
+	asm, err := Build(context.Background(), mustGetID(t, "lead", trusted(`presets:
+  - {id: lead, components: [{id: sub, use: subagent, config: {preset: worker, mode: background}}, {id: perms, use: permissions, config: {rules: [{tool: "*", decision: allow}]}}]}
+  - {id: worker, components: [{id: persona, use: persona, config: {prompt: 你是助手}}]}`)),
+		Host{ArtifactDir: t.TempDir(), Background: m, RunAgent: BuilderRunner(finalModel{answer: "子 Agent 完成"}, 3),
+			Approver: tools.ApproverFunc(func(context.Context, tools.ApprovalRequest) (tools.ApprovalResult, error) {
+				asked.Add(1)
+				return tools.ApprovalResult{Outcome: tools.ApprovalAllowedOnce}, nil
+			})})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, asm.Close()) }()
+	runManager(t, m)
+	owner := tools.WithSessionID(context.Background(), "owner")
+	u := state.NewUnifiedState(state.GoalAnchor{})
+	u.AddTaint("tool:fetch")
+	tainted := state.WithUnifiedState(owner, u)
+
+	_, err = byToolName(asm)["agent_worker"].Invoke(owner, &interfaces.ToolInput{ExecutionKey: "child", Args: map[string]any{"task": "x"}})
+	require.NoError(t, err)
+	waitChild(t, m, "child", background.StatusCompleted)
+
+	out, err := byToolName(asm)["agent_worker_status"].Invoke(tainted, &interfaces.ToolInput{Args: map[string]any{"child_id": "child"}})
+	require.NoError(t, err)
+	require.Equal(t, "completed", out.Result.(map[string]any)["status"])
+	require.Zero(t, asked.Load(), "查询状态不触发审批")
+
+	// 对照：同一污点上下文下，非只读的启动工具要审批。
+	_, err = byToolName(asm)["agent_worker"].Invoke(tainted, &interfaces.ToolInput{ExecutionKey: "probe", Args: map[string]any{"task": "x"}})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, asked.Load(), "启动子工作不是只读调用，污点后要审批")
+	// 宿主自行绑定状态的上下文会被 builder 拒绝，探针以失败收场。
+	waitChild(t, m, "probe", background.StatusFailed)
 }
 
 // 状态查询没有副作用：调用中断后用同一 CallID 恢复时重新查询，不停下等宿主核对。

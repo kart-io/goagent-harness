@@ -278,6 +278,11 @@ func (t *subagentStatusTool) ArgsSchema() string {
 	return `{"type":"object","properties":{"child_id":{"type":"string","description":"启动子工作时返回的 child_id"}},"required":["child_id"],"additionalProperties":false}`
 }
 
+// Descriptor 声明只读：运行被不可信输出污点后查询状态不需要审批。
+func (t *subagentStatusTool) Descriptor() interfaces.ToolMetadata {
+	return interfaces.ToolMetadata{ReadOnly: true}
+}
+
 // DurableOperationPolicy 允许中断后重新查询：查询没有副作用。
 func (t *subagentStatusTool) DurableOperationPolicy() durable.OperationPolicy {
 	return durable.OperationPolicy{MaxAttempts: 3, RetryFailed: true, RetryInterrupted: true}
