@@ -280,7 +280,7 @@ func (t *subagentStatusTool) ArgsSchema() string {
 
 // DurableOperationPolicy 允许中断后重新查询：查询没有副作用。
 func (t *subagentStatusTool) DurableOperationPolicy() durable.OperationPolicy {
-	return durable.OperationPolicy{MaxAttempts: 3, RetryFailed: true}
+	return durable.OperationPolicy{MaxAttempts: 3, RetryFailed: true, RetryInterrupted: true}
 }
 
 func (t *subagentStatusTool) Invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {

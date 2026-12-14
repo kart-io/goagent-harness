@@ -107,7 +107,7 @@ func newReadFileTool(w *Workspace) interfaces.Tool {
 				"end_line":    end,
 				"total_lines": len(lines),
 			}, nil)
-		})
+		}).WithMetadata(interfaces.ToolMetadata{ReadOnly: true})
 }
 
 func splitLines(s string) []string {

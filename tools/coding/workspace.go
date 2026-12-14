@@ -70,6 +70,8 @@ func WithLinter(l Linter) Option {
 }
 
 // NewWorkspace 以宿主机目录 root 为工作区，命令默认在该目录执行。
+// 默认执行器只让命令继承 PATH、LANG、LC_ALL、TZ、TMPDIR；HOME、git 身份等其余变量由宿主用
+// WithExecutor(env.LocalExecutor{Root: root, Env: ...}) 声明。
 func NewWorkspace(root string, opts ...Option) (*Workspace, error) {
 	local, err := env.NewLocalFS(root)
 	if err != nil {

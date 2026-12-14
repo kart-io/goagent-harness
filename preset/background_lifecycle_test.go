@@ -485,6 +485,36 @@ func TestBackgroundStatusToolIsScopedToOwner(t *testing.T) {
 	require.Equal(t, missing, denied, "不泄露其他所有者的子工作是否存在")
 }
 
+// 状态查询没有副作用：调用中断后用同一 CallID 恢复时重新查询，不停下等宿主核对。
+func TestBackgroundStatusToolRetriesAfterInterruption(t *testing.T) {
+	status := &subagentStatusTool{name: "agent_worker_status", tool: &subagentTool{name: "agent_worker", manager: fastManager(t, t.TempDir(), (&noticeLog{}).add)}}
+	reg := tools.NewRegistry()
+	require.NoError(t, reg.Register(status))
+	interrupted := false
+	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{Pipeline: &tools.Pipeline{
+		Around: []tools.Around{func(ctx context.Context, _ *tools.Call, next func(context.Context) (*interfaces.ToolOutput, error)) (*interfaces.ToolOutput, error) {
+			if !interrupted {
+				interrupted = true
+				return nil, context.Canceled
+			}
+			return next(ctx)
+		}},
+	}})
+	require.NoError(t, err)
+	store, err := durable.NewFileStore(t.TempDir())
+	require.NoError(t, err)
+	call := func() (*interfaces.ToolOutput, error) {
+		ctx := durable.WithJournal(durable.WithExecutionKey(tools.WithSessionID(context.Background(), "owner"), "run"), store)
+		return d.Invoke(ctx, tools.ToolRequest{Name: "agent_worker_status", Input: &interfaces.ToolInput{CallID: "c1", Args: map[string]any{"child_id": "missing"}}})
+	}
+	_, err = call()
+	require.ErrorIs(t, err, context.Canceled)
+	out, err := call()
+	require.NoError(t, err)
+	_, rejected := tools.RejectedResult(out)
+	require.True(t, rejected)
+}
+
 // 前台模式不增加工具，也不改变审批路径。
 func TestForegroundSubagentHasNoStatusTool(t *testing.T) {
 	asm, err := Build(context.Background(), mustGetID(t, "lead", trusted(`presets:
