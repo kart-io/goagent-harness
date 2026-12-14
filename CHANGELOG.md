@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- **行为变化**：后台子 Agent 的状态查询工具（`agent_<id>_status`）声明 `ReadOnly`。运行被其他工具的不可信输出污点后，调用它不再需要审批；权限规则照常生效。宿主不要把 `tools/middleware` 的结果缓存套在它上面，否则会一直返回第一次查到的状态。
 - **破坏性**：依赖升级到 GoAgent `v0.75.0`。`coding.NewWorkspace` 的默认本地执行器不再把宿主的全部环境变量交给命令，只继承 `PATH`、`LANG`、`LC_ALL`、`TZ`、`TMPDIR`；依赖 `HOME`（Go 构建缓存、`~/.gitconfig`）或 git 身份变量的命令，宿主须用 `coding.WithExecutor(env.LocalExecutor{Root: root, Env: ...})` 声明。经 `preset` 装配的工作区走 `sandbox.Executor`，仍只继承 `PATH`、`LANG`、`LC_ALL`、`TZ` 与 `envAllowlist`（不含 `TMPDIR`），不受影响。`integration/postgres` 同步升级。
 - 修复：后台子 Agent 的状态查询工具（`agent_<id>_status`）的调用被取消、超时或进程崩溃打断后，durable 恢复时返回 `durable.ErrOperationAttention`。查询没有副作用，现在恢复后重新查询，连续三次被打断才停下。
 - **行为变化**（随 GoAgent `v0.74.0`）：既未声明 `ReadOnly`、也没有自带 `DurableOperationPolicy` 的工具，调用已开始但未完成时，durable 崩溃恢复后不再自动重跑，返回 `durable.ErrOperationAttention` 等待核对；已完成的调用仍从日志回放。`read_file`、`glob`、`grep` 声明了 `ReadOnly`，恢复后照常重跑；运行被其他工具的不可信输出污点后，调用这三个工具也不需要审批。宿主不要把 `tools/middleware` 的结果缓存套在编码工具上：它会缓存这三个工具的结果，`read_file` 命中缓存时不更新已读版本，文件被改动后 `edit_file` 会一直以“读后被改”被拒，重读也无法解除。`todo_write`、计划模式与 git 工具不是只读，保持原样。
