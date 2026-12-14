@@ -31,6 +31,12 @@ agent, _ := builder.Build(ctx, builder.Spec{
 })
 ```
 
+省略 `WithExecutor` 时命令在宿主机执行，只继承 `PATH`、`LANG`、`LC_ALL`、`TZ`、`TMPDIR`。`go`、`git commit` 等命令要用到的 `HOME`、`GIT_AUTHOR_NAME` 之类变量须显式声明，只写变量名表示从宿主环境透传：
+
+```go
+coding.WithExecutor(env.LocalExecutor{Root: "/path/to/repo", Env: []string{"HOME", "GOFLAGS=-mod=mod"}})
+```
+
 也可以用声明式配置组合上述各部分（工作区、沙箱、工具子集、权限、溢出），见 [`preset`](../../preset/README.md)。完整示例见 [examples/coding-agent](../../examples/coding-agent)：Agent 在临时仓库里运行测试、定位 bug、编辑代码并提交。
 
 ## 工具

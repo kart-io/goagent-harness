@@ -261,6 +261,28 @@ func TestRunCommand(t *testing.T) {
 	require.Greater(t, interfaces.DescribeTool(toolByName(t, w, ToolRunCommand)).Timeout, time.Second)
 }
 
+func TestRunCommandEnvironment(t *testing.T) {
+	t.Setenv("HARNESS_TEST_SECRET", "host-value")
+	root := t.TempDir()
+	cases := []struct {
+		name string
+		opts []Option
+		want string
+	}{
+		{name: "默认不继承宿主变量", want: "\n"},
+		{name: "按变量名透传", opts: []Option{WithExecutor(env.LocalExecutor{Root: root, Env: []string{"HARNESS_TEST_SECRET"}})}, want: "host-value\n"},
+		{name: "显式赋值", opts: []Option{WithExecutor(env.LocalExecutor{Root: root, Env: []string{"HARNESS_TEST_SECRET=explicit"}})}, want: "explicit\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := NewWorkspace(root, tc.opts...)
+			require.NoError(t, err)
+			res := mustSucceed(t, w, ToolRunCommand, map[string]any{"command": `echo "$HARNESS_TEST_SECRET"`})
+			require.Equal(t, tc.want, res["output"])
+		})
+	}
+}
+
 func TestRunCommandParentCancel(t *testing.T) {
 	w := newTestWorkspace(t)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -281,11 +303,12 @@ func TestGitTools(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
-	w := newTestWorkspace(t)
-	t.Setenv("GIT_AUTHOR_NAME", "tester")
-	t.Setenv("GIT_AUTHOR_EMAIL", "tester@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "tester")
-	t.Setenv("GIT_COMMITTER_EMAIL", "tester@example.com")
+	root := t.TempDir()
+	w, err := NewWorkspace(root, WithExecutor(env.LocalExecutor{Root: root, Env: []string{
+		"GIT_AUTHOR_NAME=tester", "GIT_AUTHOR_EMAIL=tester@example.com",
+		"GIT_COMMITTER_NAME=tester", "GIT_COMMITTER_EMAIL=tester@example.com",
+	}}))
+	require.NoError(t, err)
 
 	mustReject(t, w, ToolGitStatus, map[string]any{}, "exited with code")
 	mustSucceed(t, w, ToolRunCommand, map[string]any{"command": "git init -q -b main"})
@@ -312,7 +335,7 @@ func TestGitTools(t *testing.T) {
 	require.Contains(t, res["log"], "tester add rest")
 	require.NotContains(t, res["log"], "add a")
 
-	_, err := call(t, w, ToolGitCommit, map[string]any{"message": "x", "all": true, "paths": []any{"a.go"}})
+	_, err = call(t, w, ToolGitCommit, map[string]any{"message": "x", "all": true, "paths": []any{"a.go"}})
 	require.Error(t, err)
 	_, err = call(t, w, ToolGitDiff, map[string]any{"paths": []any{"../x"}})
 	require.Error(t, err)
