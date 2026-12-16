@@ -9,25 +9,24 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
-	"github.com/google/uuid"
 	"github.com/kart-io/goagent-harness/tools/coding"
-	"github.com/kart-io/goagent/builder"
-	"github.com/kart-io/goagent/core/budget"
-	"github.com/kart-io/goagent/interfaces"
+	"github.com/kart-io/goagent/builder/contextpolicy"
+	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/llm"
 )
 
 // ComponentCompaction 是对话压缩组件名。
 const ComponentCompaction = "compaction"
 
-// CompactionConfig 是 compaction 组件的配置。估算的对话长度超过 MaxTokens 时，把较早的消息交给
-// Host.CompactionModel 写成一条摘要，最近约 KeepTokens 的消息与本步新收到的输入原样保留；
-// 模型请求因超出上下文失败时（非持久运行）强制压缩一次后重试。压缩发生在 PreStep，持久运行中摘要随该步记入日志。
-// 被压缩的部分中，用户原话（第一条与最近的，合计约 KeepTokens/2）与最近获批的计划原样保留，工作区的待办附在摘要后；
-// 摘要调用计入根预算，失败时退化为省略旧消息的说明，不中止运行（取消与预算耗尽除外）。只作用于原生工具流。
+// CompactionConfig 是 compaction 组件的配置，装配成 goagent 的 contextpolicy.Compaction，经 Configure 写入 Spec.Compaction。
+// 估算的对话长度超过 MaxTokens 时，把较早的消息交给 Host.CompactionModel 写成一条摘要，最近约 KeepTokens 的消息与本步新收到的输入原样保留；
+// 模型请求因超出上下文失败时，非持久运行且尚未输出内容才强制压缩一次后重试。
+// 被压缩的部分中，用户原话（第一条与最近的，合计约 KeepTokens/2）、最近获批的计划与目标锚点原样保留，停滞提示与工作区的待办作为附注接在摘要后；
+// 摘要调用计入根预算，失败时退化为省略旧消息的说明，取消与预算停止除外。只作用于原生工具流。
 type CompactionConfig struct {
-	// MaxTokens 是触发压缩的估算 token 数，默认 100000。按 UTF-8 字节数的三分之一估算，对英文偏保守。
+	// MaxTokens 是触发压缩的估算 token 数，默认 100000。按 UTF-8 字节数的三分之一估算，对英文偏保守；每张图片另计。
 	MaxTokens int `yaml:"maxTokens"`
 	// KeepTokens 是原样保留的最近消息的估算 token 数，默认 MaxTokens 的四分之一。
 	KeepTokens int `yaml:"keepTokens"`
@@ -35,9 +34,12 @@ type CompactionConfig struct {
 	Instructions string `yaml:"instructions"`
 }
 
+// compactionVersion 进入压缩钩子的身份：Keep 与 Annotate 是函数，进不了配置指纹，它们的行为一变就要改这个版本号。
+const compactionVersion = "3"
+
 func init() {
 	Register(Spec[CompactionConfig]{
-		Name: ComponentCompaction, Version: "2", Singleton: true,
+		Name: ComponentCompaction, Version: compactionVersion, Singleton: true,
 		Validate: func(c *CompactionConfig) error {
 			if c.MaxTokens == 0 {
 				c.MaxTokens = 100000
@@ -57,50 +59,171 @@ func init() {
 			if a.host.CompactionModel == nil {
 				return errors.New("压缩需要 Host.CompactionModel")
 			}
-			cp := &compactor{model: a.host.CompactionModel, cfg: *c, todos: func() []coding.Todo {
+			todos := func() []coding.Todo {
 				// workspace 可能排在 compaction 之后初始化，压缩时再取。
 				if w, _, err := a.Workspace(); err == nil {
 					return w.Todos()
 				}
 				return nil
-			}}
-			a.AddPreStep(cp.preStep)
-			a.AddRequestError(cp.requestError)
+			}
+			cp, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
+				ID: a.scopedName(a.ComponentID()), Version: compactionVersion,
+				MaxTokens: c.MaxTokens, KeepTokens: c.KeepTokens,
+				Instructions:     strings.TrimSpace(compactionInstructions + "\n" + c.Instructions),
+				Model:            a.host.CompactionModel,
+				MaxRenderedRunes: maxRenderedRunes,
+				ImageTokens:      constants.DefaultImageTokens,
+				Keep:             keepMessages,
+				Annotate:         func(span []llm.Message) string { return annotate(span, todos()) },
+			})
+			if err != nil {
+				return err
+			}
+			a.compaction = cp
 			return nil
 		},
 	})
 }
 
-type compactor struct {
-	model llm.Client
-	cfg   CompactionConfig
-	todos func() []coding.Todo
+// compactionInstructions 补上编码 Agent 特有的关键事实，接在 goagent 默认摘要提示词之后。
+const compactionInstructions = "关键事实还须包括涉及的文件路径与执行过的命令。"
+
+// 摘要请求中单条消息的上限，避免个别超长的工具结果撑满摘要模型的上下文。
+const maxRenderedRunes = 4000
+
+// estimateMessage 与压缩触发判断用同一估算：文本按 contextpolicy.EstimateTokens，每张图片另计。
+func estimateMessage(m llm.Message) int {
+	return contextpolicy.EstimateTokens(m) + len(m.Images)*constants.DefaultImageTokens
 }
 
-const compactionPrompt = "你负责压缩 Agent 的对话历史。把用户给出的对话整理成摘要，供 Agent 接着完成任务：" +
-	"保留用户的目标与要求、已经做出的决定、已完成与未完成的工作、关键事实（文件路径、命令、错误信息、数值）以及尚未解决的问题；" +
-	"省略寒暄与重复内容。只输出摘要。"
+// notUserWords 是不算用户原话的用户消息：loop-detect 的提醒与 verify-before-stop 的反馈随区间丢弃。
+func notUserWords(m llm.Message) bool {
+	return strings.HasPrefix(m.Content, loopMarkerPrefix) || strings.HasPrefix(m.Content, verifyFeedbackPrefix)
+}
 
-// 对话记录放在标记之间，之后重申要求：记录以未完成的工具调用结尾时，摘要模型容易顺着续写，编造没有发生的调用与结果。
-const (
-	transcriptOpen  = "<对话记录>\n"
-	transcriptClose = "</对话记录>\n\n以上是需要压缩的对话记录，到此为止。不要续写对话，不要编造记录中没有的工具调用、结果或结论；" +
-		"记录在进行中的工作处结束时，就写明它尚未完成。只输出摘要。"
-)
+// keepMessages 从被压缩的部分挑出原样保留的消息，按原顺序返回：最近一次成功的计划模式切换先占用至多一半预算，
+// 余下的交给 contextpolicy.KeepUserMessages 挑用户原话。切换保留为工具调用与结果而不改写成文本：
+// plan 模式恢复只认 plan 工具的结果，用户文本伪造不了，之后再进入计划模式也不会被旧计划覆盖。
+func keepMessages(span []llm.Message, limit int) []llm.Message {
+	at, pair := planSwitch(span, limit/2)
+	used := 0
+	for _, m := range pair {
+		used += estimateMessage(m) + stateTokens(m)
+	}
+	users := contextpolicy.KeepUserMessages(span, limit-used, estimateMessage, notUserWords)
+	if at < 0 {
+		return users
+	}
+	// KeepUserMessages 只返回消息，按内容对回原位置；内容重复时切换与用户原话的先后可能错一位，不影响恢复。
+	out := make([]llm.Message, 0, len(users)+len(pair))
+	j := 0
+	for i, m := range span {
+		if i == at {
+			out = append(out, pair...)
+		}
+		if j < len(users) && m.Role == "user" && m.Content == users[j].Content && !notUserWords(m) && !contextpolicy.IsSummary(m) {
+			out = append(out, users[j])
+			j++
+		}
+	}
+	return out
+}
 
-// summaryPrefix 标记摘要消息，planPrefix 标记保留的获批计划；再次压缩时据此识别。
-const (
-	summaryPrefix = "[此前对话的摘要]\n"
-	planPrefix    = "[已获批的计划]\n"
-)
+// planSwitch 返回区间里最近一次成功的计划模式切换：结果的位置，以及发起调用的 assistant 消息与结果；没有时位置为 -1。
+// 那条 assistant 只有这一个调用、且整条在 budget 内时原样保留，ReasoningContent 与 ProviderState 随之保留，
+// DeepSeek 思考模式与 Gemini 在同一轮内续接需要它们。否则派生一条只含这次调用的消息：保留 ReasoningContent，
+// 丢弃正文与 ProviderState（提供方会校验状态与正文、调用一一对应），计划与推理各截断到约 budget 个估算 token，
+// 避免一份长计划让每步都触发压缩。
+func planSwitch(span []llm.Message, budget int) (int, []llm.Message) {
+	type origin struct {
+		msg  int
+		call llm.ToolCall
+	}
+	calls := map[string]origin{}
+	at := -1
+	var from origin
+	for i, m := range span {
+		for _, tc := range m.ToolCalls {
+			if tc.Function.Name == ToolEnterPlanMode || tc.Function.Name == ToolExitPlanMode {
+				calls[tc.ID] = origin{msg: i, call: tc}
+			}
+		}
+		var r planResult
+		if o, ok := calls[m.ToolCallID]; ok && m.Role == "tool" && json.Unmarshal([]byte(m.Content), &r) == nil &&
+			(r.PlanMode == planEntered || r.PlanMode == planExited) {
+			at, from = i, o
+		}
+	}
+	if at < 0 {
+		return -1, nil
+	}
+	if whole := span[from.msg]; len(whole.ToolCalls) == 1 && estimateMessage(whole)+stateTokens(whole) <= budget {
+		return at, []llm.Message{whole, span[at]}
+	}
+	call := from.call
+	if call.Function.Name == ToolExitPlanMode {
+		var args struct {
+			Plan string `json:"plan"`
+		}
+		if json.Unmarshal([]byte(call.Function.Arguments), &args) == nil && len(args.Plan) > budget*3 {
+			var b strings.Builder
+			enc := json.NewEncoder(&b)
+			enc.SetEscapeHTML(false)
+			_ = enc.Encode(map[string]string{"plan": truncateBytes(args.Plan, budget*3)})
+			call.Function.Arguments = strings.TrimSuffix(b.String(), "\n")
+		}
+	}
+	derived := llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}, ReasoningContent: span[from.msg].ReasoningContent}
+	if len(derived.ReasoningContent) > budget*3 {
+		derived.ReasoningContent = truncateBytes(derived.ReasoningContent, budget*3)
+	}
+	return at, []llm.Message{derived, span[at]}
+}
 
-// todoHeader 引出附在摘要后的待办；旧摘要交给摘要模型前去掉这一段，免得过时的待办被抄进新摘要。
-const todoHeader = "\n\n当前待办："
+const truncatedMark = "…（已截断）"
+
+// truncateBytes 把 s 截到至多 n 字节并退回到完整字符，加截断标记；估算按字节数的三分之一。
+// 先去掉已有的标记，再次压缩时结果不变。
+func truncateBytes(s string, n int) string {
+	s = strings.TrimSuffix(s, truncatedMark)
+	if len(s) <= n {
+		return s + truncatedMark
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + truncatedMark
+}
+
+// stateTokens 估算提供方状态的体积：EstimateTokens 不计它，而 Gemini、Anthropic 的状态里带着思考内容与签名。
+func stateTokens(m llm.Message) int {
+	if m.ProviderState == nil {
+		return 0
+	}
+	return len(m.ProviderState.Data) / 3
+}
+
+// annotate 生成接在摘要后的附注：停滞提示与当前待办。contextpolicy 把旧摘要交给摘要模型前会去掉附注，过时的内容不会被抄进新摘要。
+func annotate(span []llm.Message, todos []coding.Todo) string {
+	var parts []string
+	if n := stalledStreak(span); n >= 2 {
+		parts = append(parts, fmt.Sprintf(thrashNote, n))
+	}
+	if len(todos) > 0 {
+		var b strings.Builder
+		b.WriteString("当前待办：")
+		for _, t := range todos {
+			fmt.Fprintf(&b, "\n- [%s] %s", t.Status, t.Content)
+		}
+		parts = append(parts, b.String())
+	}
+	return strings.Join(parts, "\n\n")
+}
 
 // thrashNote 在连续几次压缩之间都没有修改文件或提交时附在摘要后。常见两种循环：要同时看的文件放不进上下文，
 // 读进来就被压缩掉再读；反复调试，输出随即被压缩，结论留不下来。压缩删掉了历史，loop-detect 看不到这些重复。
-// 次数从旧摘要中解析，持久运行恢复时结果一致。
-const thrashNote = "\n\n注意：上下文空间有限，连续 %d 次压缩之间没有修改文件或提交，读到的内容和调试输出随即被压缩掉。" +
+// 次数从旧摘要的附注中解析，持久运行恢复时结果一致。
+const thrashNote = "注意：上下文空间有限，连续 %d 次压缩之间没有修改文件或提交，读到的内容和调试输出随即被压缩掉。" +
 	"不要一次读入多个文件，也不要反复调试同一处；根据摘要中已有的结论直接修改，或换一种思路；需要保留的发现先用 todo_write 记下。"
 
 var thrashCount = regexp.MustCompile(`连续 (\d+) 次压缩之间没有修改文件或提交`)
@@ -114,7 +237,7 @@ var progressTools = []string{coding.ToolWriteFile, coding.ToolEditFile, coding.T
 func stalledStreak(span []llm.Message) int {
 	last := -1
 	for i, m := range span {
-		if m.Role == "user" && strings.HasPrefix(m.Content, summaryPrefix) {
+		if contextpolicy.IsSummary(m) {
 			last = i
 		}
 	}
@@ -127,7 +250,10 @@ func stalledStreak(span []llm.Message) int {
 			if slices.Contains(progressTools, tc.Function.Name) {
 				return 0
 			}
-			calls++
+			// 上次压缩保留下来的计划模式切换也在旧摘要之后，不算新的调用；与新发起的切换分不开，一并不计。
+			if tc.Function.Name != ToolEnterPlanMode && tc.Function.Name != ToolExitPlanMode {
+				calls++
+			}
 		}
 	}
 	if calls == 0 {
@@ -138,295 +264,4 @@ func stalledStreak(span []llm.Message) int {
 		prev, _ = strconv.Atoi(m[1])
 	}
 	return prev + 1
-}
-
-// summaryOutputTokens 是预留预算时为摘要输出估计的 token 数。
-const summaryOutputTokens = 2048
-
-// 摘要请求中单条消息的上限，避免个别超长的工具结果撑满摘要模型的上下文。
-const maxRenderedRunes = 4000
-
-func (cp *compactor) preStep(ctx context.Context, step *builder.Step) (builder.PreStepResult, error) {
-	if estimateTokens(step.Messages) <= cp.cfg.MaxTokens {
-		return builder.PreStepResult{}, nil
-	}
-	out, _, err := cp.compact(ctx, step.Messages, step.Inputs)
-	if err != nil {
-		return builder.PreStepResult{}, fmt.Errorf("压缩对话: %w", err)
-	}
-	step.Messages = out
-	return builder.PreStepResult{}, nil
-}
-
-func (cp *compactor) requestError(ctx context.Context, f *builder.RequestFailure) (builder.RequestErrorDecision, error) {
-	if !f.Class.ShouldCompress {
-		return builder.RequestErrorDecision{}, nil
-	}
-	// 已经超出上下文，按 keepTokens 保留不一定腾得出空间：只保留最近一次交互。
-	out, changed, err := cp.compactKeeping(ctx, f.Messages, 0, 0)
-	if err != nil || !changed {
-		return builder.RequestErrorDecision{}, err
-	}
-	return builder.RequestErrorDecision{Action: builder.RequestRetry, Messages: out}, nil
-}
-
-// compact 把 system 之后、保留区之前的消息替换为一条摘要。保留区从非 tool 消息开始，
-// 因而不会拆开 assistant 的工具调用与其结果；末尾 inputs 条消息（至少一条）总在保留区内。
-// 找不到可压缩的区间，或区间里只有旧摘要与原样保留的消息时原样返回，changed 为假。
-func (cp *compactor) compact(ctx context.Context, messages []llm.Message, inputs int) (out []llm.Message, changed bool, err error) {
-	return cp.compactKeeping(ctx, messages, inputs, cp.cfg.KeepTokens)
-}
-
-// compactKeeping 同 compact，保留区约为 keep 估算 token。
-func (cp *compactor) compactKeeping(ctx context.Context, messages []llm.Message, inputs, keep int) (out []llm.Message, changed bool, err error) {
-	head := 0
-	if len(messages) > 0 && messages[0].Role == "system" {
-		head = 1
-	}
-	limit := len(messages) - max(inputs, 1)
-	cut := -1
-	tail := 0
-	for _, m := range messages[max(limit, 0):] {
-		tail += messageTokens(m)
-	}
-	for i := limit; i > head; i-- {
-		if i < limit {
-			tail += messageTokens(messages[i])
-		}
-		if messages[i].Role == "tool" {
-			continue
-		}
-		if cut < 0 || tail <= keep {
-			cut = i
-		}
-		if tail > keep {
-			break
-		}
-	}
-	if cut <= head {
-		return messages, false, nil
-	}
-	span := messages[head:cut]
-	kept := keptMessages(span, cp.cfg.KeepTokens/2)
-	// 区间里只有旧摘要和本就原样保留的消息时，再请求摘要模型只会复述旧摘要。
-	summaries := 0
-	for _, m := range span {
-		if m.Role == "user" && strings.HasPrefix(m.Content, summaryPrefix) {
-			summaries++
-		}
-	}
-	if summaries+len(kept) == len(span) {
-		return messages, false, nil
-	}
-	summary, err := cp.summarize(ctx, span)
-	if err != nil {
-		if ctx.Err() != nil || errors.Is(err, budget.ErrModelBudgetExceeded) {
-			return nil, false, err
-		}
-		summary = fallbackSummary(span, err)
-	}
-	if n := stalledStreak(span); n >= 2 {
-		summary += fmt.Sprintf(thrashNote, n)
-	}
-	if cp.todos != nil {
-		if todos := cp.todos(); len(todos) > 0 {
-			summary += todoHeader
-			for _, t := range todos {
-				summary += fmt.Sprintf("\n- [%s] %s", t.Status, t.Content)
-			}
-		}
-	}
-	out = append([]llm.Message{}, messages[:head]...)
-	out = append(out, llm.UserMessage(summaryPrefix+summary))
-	out = append(out, kept...)
-	return append(out, messages[cut:]...), true, nil
-}
-
-// summarize 请求摘要模型。要求摘要不超过 keepTokens/2：不设上限的摘要会随多次压缩变长，压缩后的历史贴近 maxTokens，
-// 每读一个文件就再压缩一次。模型未必遵守；实测再请求一次缩写只缩短一成左右，不值得多一次请求。
-func (cp *compactor) summarize(ctx context.Context, span []llm.Message) (string, error) {
-	return cp.chat(ctx, []llm.Message{
-		llm.SystemMessage(strings.TrimSpace(compactionPrompt + "\n" + cp.cfg.Instructions)),
-		// 要求放在记录之后，模型更会遵守。
-		llm.UserMessage(transcriptOpen + renderTranscript(span) + transcriptClose + fmt.Sprintf("摘要不超过 %d 字，篇幅紧张时只留仍影响后续工作的信息。", cp.cfg.KeepTokens/2)),
-	})
-}
-
-// chat 请求一次摘要模型；绑定了根预算时先预留再登记用量，与 Agent 的模型请求共用额度。
-func (cp *compactor) chat(ctx context.Context, msgs []llm.Message) (string, error) {
-	c, metered := budget.FromContext(ctx)
-	// 每次请求用新键：同一键不能重复预留，持久运行恢复时重新压缩会再占一份额度。
-	key := "compaction/" + uuid.NewString()
-	if metered {
-		estimate := 0
-		if c.Configuration().MaxReservedTokens > 0 {
-			estimate = estimateTokens(msgs) + summaryOutputTokens
-		}
-		if err := c.ReserveEstimated(ctx, key, estimate); err != nil {
-			return "", err
-		}
-	}
-	resp, err := llm.Chat(ctx, cp.model, msgs)
-	if metered {
-		var u *interfaces.TokenUsage
-		if resp != nil {
-			u = resp.Usage
-		}
-		err = errors.Join(err, c.RecordUsage(ctx, key, u))
-	}
-	if err != nil {
-		return "", err
-	}
-	summary := strings.TrimSpace(resp.Content)
-	if summary == "" {
-		return "", errors.New("摘要模型返回了空内容")
-	}
-	return summary, nil
-}
-
-// fallbackSummary 在摘要失败时说明省略了什么，模型据此知道需要时重新查看；区间里的旧摘要原样接在后面，不因一次失败丢失。
-func fallbackSummary(span []llm.Message, cause error) string {
-	var names, earlier []string
-	counts := map[string]int{}
-	for _, m := range span {
-		if m.Role == "user" && strings.HasPrefix(m.Content, summaryPrefix) {
-			earlier = append(earlier, summaryBody(m.Content))
-		}
-		for _, tc := range m.ToolCalls {
-			if counts[tc.Function.Name] == 0 {
-				names = append(names, tc.Function.Name)
-			}
-			counts[tc.Function.Name]++
-		}
-	}
-	text := fmt.Sprintf("摘要生成失败（%v），较早的 %d 条消息已省略。", cause, len(span))
-	if len(names) > 0 {
-		parts := make([]string, len(names))
-		for i, n := range names {
-			parts[i] = fmt.Sprintf("%s %d 次", n, counts[n])
-		}
-		text += "其中调用过的工具：" + strings.Join(parts, "、") + "。需要其中的信息时请重新查看。"
-	}
-	for _, e := range earlier {
-		text += "\n\n更早的摘要：\n" + e
-	}
-	return text
-}
-
-// keptMessages 从被压缩的部分挑出原样保留的消息，按原顺序返回：最近获批的计划（不计入 limit），
-// 以及用户原话——先保留第一条（通常是任务原文），再从最近往前，合计不超过 limit 估算 token。
-// 摘要、loop-detect 的提醒与 verify-before-stop 的反馈不算用户原话。
-func keptMessages(span []llm.Message, limit int) []llm.Message {
-	plans := map[string]string{}
-	planAt, plan := -1, ""
-	var users []int
-	for i, m := range span {
-		switch m.Role {
-		case "assistant":
-			for _, tc := range m.ToolCalls {
-				if tc.Function.Name == ToolExitPlanMode {
-					var args struct {
-						Plan string `json:"plan"`
-					}
-					if json.Unmarshal([]byte(tc.Function.Arguments), &args) == nil {
-						plans[tc.ID] = args.Plan
-					}
-				}
-			}
-		case "tool":
-			var r planResult
-			if p, ok := plans[m.ToolCallID]; ok && json.Unmarshal([]byte(m.Content), &r) == nil && r.PlanMode == planExited {
-				planAt, plan = i, planPrefix+p
-			}
-		case "user":
-			switch {
-			case strings.HasPrefix(m.Content, planPrefix):
-				planAt, plan = i, m.Content
-			case !strings.HasPrefix(m.Content, summaryPrefix) && !strings.HasPrefix(m.Content, loopMarkerPrefix) &&
-				!strings.HasPrefix(m.Content, verifyFeedbackPrefix):
-				users = append(users, i)
-			}
-		}
-	}
-	keep := map[int]llm.Message{}
-	used := 0
-	take := func(i int) {
-		if n := messageTokens(span[i]); used+n <= limit {
-			keep[i], used = span[i], used+n
-		}
-	}
-	if len(users) > 0 {
-		take(users[0])
-	}
-	for j := len(users) - 1; j > 0; j-- {
-		take(users[j])
-	}
-	if planAt >= 0 {
-		keep[planAt] = llm.UserMessage(plan)
-	}
-	var out []llm.Message
-	for i := range span {
-		if m, ok := keep[i]; ok {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-// renderTranscript 把消息写成纯文本交给摘要模型，不依赖提供方对工具调用消息的支持。
-func renderTranscript(messages []llm.Message) string {
-	var sb strings.Builder
-	for _, m := range messages {
-		content := m.Content
-		// 旧摘要不截断，否则多次压缩逐级失真。
-		if strings.HasPrefix(content, summaryPrefix) {
-			content = summaryPrefix + summaryBody(content)
-		} else {
-			content = truncateRunes(content, maxRenderedRunes)
-		}
-		fmt.Fprintf(&sb, "[%s]\n%s\n", m.Role, content)
-		for _, tc := range m.ToolCalls {
-			fmt.Fprintf(&sb, "调用工具 %s：%s\n", tc.Function.Name, truncateRunes(tc.Function.Arguments, maxRenderedRunes))
-		}
-		sb.WriteString("\n")
-	}
-	return sb.String()
-}
-
-// summaryBody 去掉摘要消息的前缀，以及附带的空转提示与待办。
-func summaryBody(content string) string {
-	content = strings.TrimPrefix(content, summaryPrefix)
-	if i := strings.LastIndex(content, todoHeader); i >= 0 {
-		content = content[:i]
-	}
-	if loc := thrashCount.FindStringIndex(content); loc != nil {
-		if i := strings.LastIndex(content[:loc[0]], "\n\n注意："); i >= 0 {
-			content = content[:i]
-		}
-	}
-	return content
-}
-
-func truncateRunes(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:n]) + "…（已截断）"
-	}
-	return s
-}
-
-func estimateTokens(messages []llm.Message) int {
-	n := 0
-	for _, m := range messages {
-		n += messageTokens(m)
-	}
-	return n
-}
-
-// messageTokens 按 UTF-8 字节数的三分之一估算：中文约一字一 token，英文约四字符一 token，因此偏保守。
-func messageTokens(m llm.Message) int {
-	n := len(m.Content) + len(m.ReasoningContent)
-	for _, tc := range m.ToolCalls {
-		n += len(tc.Function.Name) + len(tc.Function.Arguments)
-	}
-	return n/3 + 4
 }

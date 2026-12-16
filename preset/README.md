@@ -86,7 +86,7 @@ presets:
 | `skills` | `dirs`（默认 .agents/skills、.claude/skills） | 单例。列出技能并提供 `load_skill` |
 | `subagent` | `preset`、`toolName`、`description`、`toolFilter`、`maxDepth`（默认 1）、`timeout`（默认 10m） | 可多行。把任务交给另一个 preset 装配的子 Agent |
 | `plan-mode` | `initial`（默认 true）、`allow`（缺省为只读工具） | 单例。计划模式，见下文 |
-| `compaction` | `maxTokens`（默认 100000）、`keepTokens`（默认 maxTokens/4）、`instructions` | 单例。对话压缩，需要 `Host.CompactionModel`；保留用户原话、获批计划与待办，见下文 |
+| `compaction` | `maxTokens`（默认 100000）、`keepTokens`（默认 maxTokens/4）、`instructions` | 单例。对话压缩，需要 `Host.CompactionModel`；保留用户原话、计划模式切换与待办，见下文 |
 | `loop-detect` | `window`（默认 30）、`repeats`（默认 3）、`fileEdits`（默认 8）、`commandRepeats`（默认 6）、`editTools`（默认 write_file、edit_file、multi_edit）、`haltRepeats`（默认 0 不结束） | 单例。最近的工具调用中相同参数与相同结果重复、同一文件反复编辑，或相近的 `run_command` 命令反复运行时（只比较第一行与管道之前的部分，去掉 `2>&1`、`>/dev/null` 与 `-flag=value`），在工具结果后追加提醒，要求模型换一种做法；`haltRepeats` 达到时结束本轮并说明原因。只依据消息历史，持久运行恢复时结果一致 |
 | `verify-before-stop` | `command`（必填）、`maxAttempts`（默认 3） | 单例，需要 `workspace`。模型给出最终答复前在工作区运行检查命令，失败时把输出交还模型续跑；本会话还没有经写入类工具改动文件时不检查。改动过的文件按路径排序作为位置参数传给命令，可用 `"$@"` 只检查相关部分。命令与 `run_command` 同样只继承 `envAllowlist` 放行的环境变量 |
 | `wrap-up` | `warnBefore`（默认 1m） | 单例。本轮最后一次请求撤掉工具时，以及距运行截止不到 `warnBefore` 时，在运行上下文中要求模型收尾，说明已完成和未完成的部分；运行没有截止时间时只做前一种提示 |
@@ -267,12 +267,14 @@ presets:
 preset.Build(ctx, p, preset.Host{..., CompactionModel: cheapClient})
 ```
 
-- 每步请求前估算对话长度（UTF-8 字节数的三分之一，对英文偏保守），超过 `maxTokens` 时把较早的消息交给 `Host.CompactionModel` 写成一条 `[此前对话的摘要]` user 消息；system、最近约 `keepTokens` 的消息与本步新收到的输入原样保留，保留区从非 tool 消息开始，不会拆开工具调用与其结果。
-- 模型请求因超出上下文失败时（`llm.ClassifyError` 的 `ShouldCompress`）强制压缩后重试，只保留最近一次交互，只在非持久运行中生效。
-- 被压缩的部分中这些内容原样保留，不交给摘要模型改写：第一条用户消息（通常是任务原文）与从最近往前的用户消息，合计约 `keepTokens/2`；最近一次获批的 `exit_plan_mode` 计划，记为 `[已获批的计划]` user 消息，之后的压缩继续保留。摘要、`loop-detect` 提醒与 `verify-before-stop` 反馈不算用户消息。有 `workspace` 时，当前待办附在摘要之后。
-- 对话记录放在 `<对话记录>` 标记中交给摘要模型，之后重申不得续写或编造。旧摘要不截断，但去掉附带的待办；其余消息每条截到 4000 字符。被压缩的部分只剩旧摘要和上述原样保留的消息时不再压缩，避免让摘要模型复述旧摘要。
-- 要求摘要不超过 `keepTokens/2` 字（摘要模型不一定遵守）。连续两次以上的压缩之间没有修改文件或提交（`run_command` 不算）时，常见的情况是要同时看的内容放不进上下文，读进来就被压缩再读，或者反复调试、输出随即被压缩；此时摘要后附上提示，要求分批读取、根据已有结论直接修改或换思路，需要保留的发现记入待办。`maxTokens` 应明显大于任务需要同时查看的内容。
-- 摘要请求计入 ctx 中的根预算：先预留一次请求，再登记用量；预算耗尽或运行被取消时中止。其他失败（服务错误、空摘要）不中止，摘要改为说明省略了多少条消息、调用过哪些工具，并原样带上被压缩部分里的旧摘要。
+组件装配成 GoAgent 的 `contextpolicy.Compaction`，`Configure` 把它写入 `Spec.Compaction`，由 builder 挂上压缩钩子；宿主自己设了 `Spec.Compaction` 时，preset 的压缩组件覆盖它。
+
+- 每步请求前估算对话长度（UTF-8 字节数的三分之一，对英文偏保守；每张图片另计），超过 `maxTokens` 时把较早的消息交给 `Host.CompactionModel` 写成一条 `[此前对话的摘要]` user 消息；system、目标锚点、最近约 `keepTokens` 的消息与本步新收到的输入原样保留，保留区从非 tool 消息开始，不会拆开工具调用与其结果。压缩钩子排在所有 PreStep 钩子之后，看到的是其他钩子处理过的对话。
+- 模型请求因超出上下文失败时（`llm.ClassifyError` 的 `ShouldCompress`，含 413）强制压缩后重试，只保留最近一次交互。持久运行中、或已经向调用方输出过内容时不做，直接返回原错误；持久运行只靠每步请求前的压缩，`maxTokens` 要比模型上下文窗口留足余量。
+- 被压缩的部分中这些内容原样保留，不交给摘要模型改写：第一条用户消息（通常是任务原文）与从最近往前的用户消息，合计约 `keepTokens/2`；最近一次成功的计划模式切换（`enter_plan_mode` 或获批的 `exit_plan_mode`），保留这次调用与结果；那条 assistant 消息只有这一个调用且不长时原样保留（含推理与提供方状态），否则只保留这次调用和推理，正文与提供方状态丢弃（此时 Gemini 3 或开启 thinking 的 Anthropic 续接同一轮可能被拒），计划与推理超过约 `keepTokens/4` 时截断，占用的预算从用户原话中扣除，`keepTokens` 很小（约 100 以下）时用户原话可能全部让位；之后的压缩继续保留，计划模式据此恢复。摘要、`loop-detect` 提醒与 `verify-before-stop` 反馈不算用户消息。
+- 停滞提示与当前待办（有 `workspace` 时）作为附注接在摘要的 `[附注]` 标记之后；再次压缩时附注不交给摘要模型，过时的待办不会被抄进新摘要。上一次压缩以来有工具调用（保留下来的计划模式切换不算）、但没有修改文件或提交（`run_command` 不算）时，附注提示连续停滞的次数（第一次提示即为 2，把第一次压缩之前也算作停滞；计划模式与纯调研任务也会收到）。常见的情况是要同时看的内容放不进上下文，读进来就被压缩再读，或者反复调试、输出随即被压缩；此时附注提示分批读取、根据已有结论直接修改或换思路，需要保留的发现记入待办。`maxTokens` 应明显大于任务需要同时查看的内容。
+- 摘要提示词沿用 GoAgent 的默认提示词，`instructions` 接在 harness 的补充要求之后。对话记录放在 `<对话记录>` 标记中交给摘要模型，旧摘要不截断，其余消息每条截到 4000 字符；要求摘要不超过 `keepTokens/2` 字（摘要模型不一定遵守）。被压缩的部分只剩旧摘要和上述原样保留的消息时不再压缩。
+- 摘要请求计入 ctx 中的根预算；预算停止或运行被取消时中止。可重试的错误再请求一次；其他失败（服务错误、空摘要）不中止，摘要改为说明省略了多少条消息、调用过哪些工具，只写错误类别、不带供应方原文，并原样带上被压缩部分里的旧摘要。
 - 持久运行中压缩随该步的 PreStep 记入日志，恢复时回放摘要，不再调用摘要模型。
 
 ## 持久运行

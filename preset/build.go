@@ -18,6 +18,7 @@ import (
 	"github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent-harness/sandbox"
 	"github.com/kart-io/goagent-harness/tools/coding"
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/interfaces"
@@ -128,6 +129,7 @@ type Assembler struct {
 	workspace     *coding.Workspace
 	workspaceInfo WorkspaceInfo
 	controller    *permissions.Controller
+	compaction    *contextpolicy.Compaction
 
 	opts         buildOptions
 	afterPublish []func(*tools.Pipeline) error
@@ -252,7 +254,9 @@ type Assembly struct {
 	Workspace *coding.Workspace
 	// Permissions exposes host-only session switching; never register it as a model tool.
 	Permissions *permissions.Controller
-	Manifest    Manifest
+	// Compaction 在没有 compaction 组件时为 nil，由 Configure 写入 Spec.Compaction。
+	Compaction *contextpolicy.Compaction
+	Manifest   Manifest
 	// perRun 表示这是模板，不能直接运行，见 buildOptions.template。
 	perRun bool
 
@@ -510,6 +514,7 @@ func (a *Assembler) publish(cfgs []any) (*Assembly, error) {
 		Pipeline:     pipeline,
 		Workspace:    a.workspace,
 		Permissions:  a.controller,
+		Compaction:   a.compaction,
 		perRun:       a.perRun,
 		closers:      a.closers,
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 
@@ -256,10 +257,15 @@ func TestPlanModeRestore(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, p.isActive("s"))
 	require.True(t, p.isActive("other"))
+
 }
 
 func TestCompaction(t *testing.T) {
-	cp := &compactor{model: &scriptModel{summary: "摘要"}, cfg: CompactionConfig{MaxTokens: 100, KeepTokens: 30}}
+	model := &scriptModel{summary: "摘要"}
+	asm, err := Build(context.Background(), mustGet(t, trusted(`presets: [{id: p, components: [{id: c, use: compaction, config: {maxTokens: 100, keepTokens: 30}}]}]`)), Host{ArtifactDir: t.TempDir(), CompactionModel: model})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, asm.Close()) }()
+	cp := asm.Compaction
 	long := strings.Repeat("长", 60)
 	tc := llm.ToolCall{ID: "1"}
 	tc.Function.Name = "read_file"
@@ -268,17 +274,17 @@ func TestCompaction(t *testing.T) {
 		{Role: "assistant", ToolCalls: []llm.ToolCall{tc}}, {Role: "tool", ToolCallID: "1", Content: long},
 		llm.UserMessage("新输入一"), llm.UserMessage("新输入二"),
 	}
-	out, changed, err := cp.compact(context.Background(), msgs, 2)
+	out, err := cp.Reduce(context.Background(), msgs, 2)
 	require.NoError(t, err)
-	require.True(t, changed)
-	require.Equal(t, []llm.Message{msgs[0], llm.UserMessage(summaryPrefix + "摘要"), msgs[4], msgs[5]}, out,
+	require.Equal(t, []llm.Message{msgs[0], llm.UserMessage(contextpolicy.SummaryPrefix + "摘要"), msgs[4], msgs[5]}, out,
 		"the tool result is not split from its call; new inputs are kept")
-	rendered := cp.model.(*scriptModel).chats[0][1].Content
+	rendered := model.chats[0][1].Content
 	require.Contains(t, rendered, "调用工具 read_file")
+	require.Contains(t, model.chats[0][0].Content, compactionInstructions, "the harness instructions follow goagent's prompt")
 	require.NotContains(t, rendered, "新输入")
 
 	// 末尾的输入总被保留：只剩 system 与输入时不压缩。
-	same, changed, err := cp.compact(context.Background(), msgs[:2], 1)
+	same, changed, err := cp.Recover(context.Background(), msgs[:2])
 	require.NoError(t, err)
 	require.False(t, changed)
 	require.Len(t, same, 2)
@@ -315,7 +321,7 @@ func TestCompactionInLoop(t *testing.T) {
 			require.Len(t, model.chats, 1)
 			req := model.request(tc.compacted)
 			require.Equal(t, "system", req[0].Role)
-			require.Equal(t, summaryPrefix+"读了 big.txt", req[1].Content)
+			require.Equal(t, contextpolicy.SummaryPrefix+"读了 big.txt", req[1].Content)
 			require.Equal(t, llm.UserMessage("看看 big.txt"), req[2], "the task text is kept verbatim")
 			require.Equal(t, "assistant", req[3].Role, "the latest tool call and its result are kept")
 		})

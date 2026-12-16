@@ -86,6 +86,7 @@ const RetryTransientHook = "preset/retry-transient"
 // 编码 Agent 的会话很长，默认让模型看到可恢复的工具失败（ToolErrorFeedback），
 // 并在组件钩子之后重试暂时性的模型请求失败（RetryTransient）。
 // 恢复次数由全部 RequestError 钩子共享，goagent 中 0 表示不恢复，因此设为 transientRetries；调用方可在返回后调大。
+// 装配了 compaction 组件时 Spec.Compaction 用它，覆盖调用方的设置；没有时保留调用方的设置。
 func Configure(spec builder.Spec, asm *Assembly) builder.Spec {
 	l := asm.Loop
 	spec.SystemPrompt = asm.SystemPrompt
@@ -102,5 +103,8 @@ func Configure(spec builder.Spec, asm *Assembly) builder.Spec {
 	spec.Context.PromptContexts = append(slices.Clone(spec.Context.PromptContexts), l.PromptContexts...)
 	spec.Loop.MaxRequestRecoveries = max(spec.Loop.MaxRequestRecoveries, transientRetries)
 	spec.Loop.ToolErrorFeedback = true
+	if asm.Compaction != nil {
+		spec.Compaction = asm.Compaction
+	}
 	return spec
 }
