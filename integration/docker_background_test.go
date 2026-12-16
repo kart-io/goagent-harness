@@ -212,7 +212,7 @@ func (r *dockerRig) spawn(id, task string) {
 	r.t.Helper()
 	for _, tool := range r.assembly.Tools {
 		if tool.Name() == "agent_worker" {
-			out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{ExecutionKey: id, Args: map[string]any{"task": task}})
+			out, err := tool.Invoke(context.Background(), &interfaces.ToolInput{CallID: "c", ExecutionKey: id, Args: map[string]any{"task": task}})
 			require.NoError(r.t, err)
 			require.True(r.t, out.Success, "%+v", out)
 			return
@@ -221,12 +221,15 @@ func (r *dockerRig) spawn(id, task string) {
 	r.t.Fatal("没有 agent_worker")
 }
 
+// childKey 是 Dispatcher 为 CallID "c" 派生的调用级执行键，即后台子工作 ID。
+func childKey(key string) string { return durable.ChildKey(key, "tool/c") }
+
 func (r *dockerRig) wait(id string, status background.Status) background.Record {
 	r.t.Helper()
 	var last background.Record
 	var lastErr error
 	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		last, lastErr = r.manager.Get(context.Background(), id)
+		last, lastErr = r.manager.Get(context.Background(), childKey(id))
 		if lastErr == nil && last.Status == status {
 			return last
 		}
@@ -286,7 +289,7 @@ func TestDockerChildSurvivesRestartThenContainerRemoved(t *testing.T) {
 	rig = startRig(t, rigConfig{dir: dir, namespace: run, provider: &dockerProvider{run: run}, rule: "ask", run: preset.BuilderRunner(second, 8)})
 	record := rig.wait("child", background.StatusWaiting)
 	key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-	require.NoError(t, rig.manager.Resume(context.Background(), "child", map[string]string{key: preset.ApprovalAllow}))
+	require.NoError(t, rig.manager.Resume(context.Background(), childKey("child"), map[string]string{key: preset.ApprovalAllow}))
 	require.Equal(t, "完成", rig.wait("child", background.StatusCompleted).Result)
 	seen := second.seen()
 	require.Contains(t, seen, "容器里的内容", "重启后读到停止前写的文件")
@@ -359,7 +362,7 @@ func commandRig(t *testing.T, provider *dockerProvider, dir, rule string) (*dock
 	if rule == "ask" {
 		record := rig.wait("child", background.StatusWaiting)
 		key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-		require.NoError(t, rig.manager.Resume(context.Background(), "child", map[string]string{key: preset.ApprovalAllow}))
+		require.NoError(t, rig.manager.Resume(context.Background(), childKey("child"), map[string]string{key: preset.ApprovalAllow}))
 	}
 	ids := waitContainers(t, provider.run, 1)
 	waitEffect(t, ids[0])
@@ -542,7 +545,7 @@ func TestDockerApprovedCommandAttachesOnRestart(t *testing.T) {
 	gate := make(chan struct{})
 	rig = startRig(t, rigConfig{dir: dir, namespace: run, provider: gatedDestroy{provider, gate}, rule: "ask", run: preset.BuilderRunner(second, 8)})
 	require.Never(t, func() bool {
-		record, err := rig.manager.Get(context.Background(), "child")
+		record, err := rig.manager.Get(context.Background(), childKey("child"))
 		return err == nil && record.Status == background.StatusWaiting
 	}, time.Second, 50*time.Millisecond, "审批答复已回放，不再等待")
 	dockerExec(t, id, "touch", "/tmp/release")
@@ -865,7 +868,7 @@ func TestDockerKillDuringCommandRemovesContainer(t *testing.T) {
 		}
 	}
 	begin := time.Now()
-	require.NoError(t, rig.manager.Kill(context.Background(), "child"))
+	require.NoError(t, rig.manager.Kill(context.Background(), childKey("child")))
 	rig.wait("child", background.StatusKilled)
 	waitContainers(t, run, 0)
 	require.Less(t, time.Since(begin), 60*time.Second)
@@ -892,7 +895,7 @@ func TestDockerApprovalBlocksCommandUntilResumed(t *testing.T) {
 	record = rig.wait("child", background.StatusWaiting)
 	require.Equal(t, ids, waitContainers(t, run, 1))
 	key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-	require.NoError(t, rig.manager.Resume(context.Background(), "child", map[string]string{key: preset.ApprovalAllow}))
+	require.NoError(t, rig.manager.Resume(context.Background(), childKey("child"), map[string]string{key: preset.ApprovalAllow}))
 	require.Equal(t, "完成", rig.wait("child", background.StatusCompleted).Result)
 	require.Contains(t, second.seen(), "1 marker.txt", "批准后只执行了一次")
 	waitContainers(t, run, 0)
