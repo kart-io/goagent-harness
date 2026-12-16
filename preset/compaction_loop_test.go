@@ -168,23 +168,6 @@ func TestCompactionKeepsPlanModeExited(t *testing.T) {
 	require.NoError(t, err, "the write after compaction is not denied by plan mode")
 }
 
-// 工作区的待办作为附注接在摘要后。
-func TestCompactionAnnotatesWorkspaceTodos(t *testing.T) {
-	model := &scriptModel{turns: []scriptTurn{
-		call("t", "todo_write", `{"todos":[{"content":"读 big.txt","status":"in_progress"},{"content":"总结","status":"pending"}]}`),
-		call("1", "read_file", `{"path":"big.txt"}`),
-		call("2", "read_file", `{"path":"big.txt"}`),
-		say("好"),
-	}, summary: "读了 big.txt"}
-	asm := compactionAssembly(t, bigRoot(t), "", `{maxTokens: 300, keepTokens: 100}`, model, nil)
-	_, err := run(t, asm, model, "s", "看看 big.txt")
-	require.NoError(t, err)
-	summary, ok := summaryIn(model.request(3))
-	require.True(t, ok)
-	require.Contains(t, summary.Content, "\n\n[附注]\n", summary.Content)
-	require.True(t, strings.HasSuffix(summary.Content, "当前待办：\n- [in_progress] 读 big.txt\n- [pending] 总结"), summary.Content)
-}
-
 // 装配了 compaction 组件时 Spec.Compaction 用它，覆盖宿主的设置；没有时保留宿主的设置。
 func TestConfigureCompaction(t *testing.T) {
 	host, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{ID: "host", MaxTokens: 1000})

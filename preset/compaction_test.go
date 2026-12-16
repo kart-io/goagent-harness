@@ -201,12 +201,6 @@ func TestCompactionBoundsPlan(t *testing.T) {
 	require.Equal(t, short, keepMessages(short, 100))
 }
 
-func TestCompactionAnnotatesTodos(t *testing.T) {
-	todos := []coding.Todo{{Content: "定位 bug", Status: coding.TodoCompleted}, {Content: "补测试", Status: coding.TodoPending}}
-	require.Equal(t, "当前待办：\n- [completed] 定位 bug\n- [pending] 补测试", annotate(nil, todos))
-	require.Empty(t, annotate(nil, nil))
-}
-
 // 摘要失败时退化为说明并继续，说明里不出现错误原文；取消与预算耗尽仍中止。
 func TestCompactionFallsBackOnSummaryFailure(t *testing.T) {
 	failing := &chatModel{err: errors.New("503 from 10.0.0.7 request-id=abc")}

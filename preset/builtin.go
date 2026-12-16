@@ -208,7 +208,7 @@ var (
 	codingCommandTools = []string{coding.ToolRunCommand, coding.ToolGitStatus, coding.ToolGitDiff, coding.ToolGitLog, coding.ToolGitCommit}
 	codingAllTools     = []string{
 		coding.ToolReadFile, coding.ToolWriteFile, coding.ToolEditFile, coding.ToolMultiEdit, coding.ToolGlob, coding.ToolGrep,
-		coding.ToolRunCommand, coding.ToolGitStatus, coding.ToolGitDiff, coding.ToolGitLog, coding.ToolGitCommit, coding.ToolTodoWrite,
+		coding.ToolRunCommand, coding.ToolGitStatus, coding.ToolGitDiff, coding.ToolGitLog, coding.ToolGitCommit,
 	}
 )
 
@@ -291,7 +291,7 @@ type PermissionsConfig struct {
 	Role string `yaml:"role"`
 	// Approval 为 ask（默认，交给宿主的 Approver）或 never（Ask 自动拒绝）。
 	Approval string `yaml:"approval"`
-	// Base 为 coding 时包含 coding.DefaultPolicy 的规则：放行读取、检索、待办与工作区内的编辑。
+	// Base 为 coding 时包含 coding.DefaultPolicy 的规则：放行读取、检索与工作区内的编辑。
 	Base string `yaml:"base"`
 	// Rules 是权限规则。
 	Rules []RuleConfig `yaml:"rules"`

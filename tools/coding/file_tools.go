@@ -18,7 +18,6 @@ const (
 	ToolWriteFile  = "write_file"
 	ToolEditFile   = "edit_file"
 	ToolMultiEdit  = "multi_edit"
-	ToolTodoWrite  = "todo_write"
 	ToolGlob       = "glob"
 	ToolGrep       = "grep"
 	ToolRunCommand = "run_command"

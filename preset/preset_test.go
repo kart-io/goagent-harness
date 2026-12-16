@@ -285,7 +285,7 @@ func TestSandboxEnforcement(t *testing.T) {
 	// 只读模式 + 本地执行器：既不提供写入类工具，也不提供执行命令的工具。
 	asm, err = build(workspacePreset("{sandbox: read-only, executor: local}", "[]"))
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"read_file", "glob", "grep", "todo_write"}, toolNames(asm))
+	require.ElementsMatch(t, []string{"read_file", "glob", "grep"}, toolNames(asm))
 	_, err = build(workspacePreset("{sandbox: read-only, executor: local}", "[write_file]"))
 	require.ErrorContains(t, err, "只读模式")
 	_, err = build(workspacePreset("{sandbox: read-only, executor: local}", "[run_command]"))
@@ -294,7 +294,7 @@ func TestSandboxEnforcement(t *testing.T) {
 	// 只读模式 + 只读挂载的容器：可以执行命令，但仍不提供写入类工具。
 	asm, err = build(workspacePreset("{executor: docker, sandbox: read-only, image: alpine:3}", "[]"))
 	require.NoError(t, err)
-	require.ElementsMatch(t, []string{"read_file", "glob", "grep", "run_command", "git_status", "git_diff", "git_log", "todo_write"}, toolNames(asm))
+	require.ElementsMatch(t, []string{"read_file", "glob", "grep", "run_command", "git_status", "git_diff", "git_log"}, toolNames(asm))
 	require.True(t, asm.Manifest.Workspace.CommandsEnabled)
 }
 

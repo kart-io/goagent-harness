@@ -14,6 +14,8 @@ import (
 	"github.com/kart-io/goagent-harness/tools/coding"
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/taskspace"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 )
 
@@ -23,7 +25,7 @@ const ComponentCompaction = "compaction"
 // CompactionConfig 是 compaction 组件的配置，装配成 goagent 的 contextpolicy.Compaction，经 Configure 写入 Spec.Compaction。
 // 估算的对话长度超过 MaxTokens 时，把较早的消息交给 Host.CompactionModel 写成一条摘要，最近约 KeepTokens 的消息与本步新收到的输入原样保留；
 // 模型请求因超出上下文失败时，非持久运行且尚未输出内容才强制压缩一次后重试。
-// 被压缩的部分中，用户原话（第一条与最近的，合计约 KeepTokens/2）、最近获批的计划与目标锚点原样保留，停滞提示与工作区的待办作为附注接在摘要后；
+// 被压缩的部分中，用户原话（第一条与最近的，合计约 KeepTokens/2）、最近获批的计划与目标锚点原样保留，停滞提示与任务工作区的概况（当前待办、获批计划的开头与条目索引）作为附注接在摘要后；
 // 摘要调用计入根预算，失败时退化为省略旧消息的说明，取消与预算停止除外。只作用于原生工具流。
 type CompactionConfig struct {
 	// MaxTokens 是触发压缩的估算 token 数，默认 100000。按 UTF-8 字节数的三分之一估算，对英文偏保守；每张图片另计。
@@ -35,7 +37,7 @@ type CompactionConfig struct {
 }
 
 // compactionVersion 进入压缩钩子的身份：Keep 与 Annotate 是函数，进不了配置指纹，它们的行为一变就要改这个版本号。
-const compactionVersion = "3"
+const compactionVersion = "4"
 
 func init() {
 	Register(Spec[CompactionConfig]{
@@ -59,13 +61,6 @@ func init() {
 			if a.host.CompactionModel == nil {
 				return errors.New("压缩需要 Host.CompactionModel")
 			}
-			todos := func() []coding.Todo {
-				// workspace 可能排在 compaction 之后初始化，压缩时再取。
-				if w, _, err := a.Workspace(); err == nil {
-					return w.Todos()
-				}
-				return nil
-			}
 			cp, err := contextpolicy.NewCompaction(contextpolicy.CompactionConfig{
 				ID: a.scopedName(a.ComponentID()), Version: compactionVersion,
 				MaxTokens: c.MaxTokens, KeepTokens: c.KeepTokens,
@@ -74,7 +69,8 @@ func init() {
 				MaxRenderedRunes: maxRenderedRunes,
 				ImageTokens:      constants.DefaultImageTokens,
 				Keep:             keepMessages,
-				Annotate:         func(span []llm.Message) string { return annotate(span, todos()) },
+				// taskspace 组件可能排在 compaction 之后初始化，压缩时再取。
+				Annotate: func(ctx context.Context, span []llm.Message) string { return annotate(ctx, span, a.taskspace) },
 			})
 			if err != nil {
 				return err
@@ -203,13 +199,42 @@ func stateTokens(m llm.Message) int {
 	return len(m.ProviderState.Data) / 3
 }
 
-// annotate 生成接在摘要后的附注：停滞提示与当前待办。contextpolicy 把旧摘要交给摘要模型前会去掉附注，过时的内容不会被抄进新摘要。
-func annotate(span []llm.Message, todos []coding.Todo) string {
+// annotate 生成接在摘要后的附注：停滞提示与任务工作区概况。contextpolicy 把旧摘要交给摘要模型前会去掉附注，
+// 过时的内容不会被抄进新摘要。附注只是指引，工作区读取失败时省略工作区部分，不让压缩失败。
+func annotate(ctx context.Context, span []llm.Message, space taskspace.Space) string {
 	var parts []string
 	if n := stalledStreak(span); n >= 2 {
-		parts = append(parts, fmt.Sprintf(thrashNote, n))
+		note := fmt.Sprintf(thrashNote, n)
+		if space != nil && taskspace.TaskFrom(ctx) != "" {
+			note += thrashNoteTaskspace
+		}
+		parts = append(parts, note)
 	}
-	if len(todos) > 0 {
+	if space != nil && taskspace.TaskFrom(ctx) != "" {
+		if s, err := taskspaceNote(ctx, space); err == nil && s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// 附注中工作区部分的上限：获批计划只给开头，条目索引只列最近的，正文由模型按需用 workspace_read 读取。
+const (
+	approvedNoteBytes = 1000
+	indexNoteEntries  = 30
+)
+
+// ownNote 汇总当前写前缀下的待办与获批计划。
+func ownNote(ctx context.Context, space taskspace.Space) ([]string, error) {
+	var parts []string
+	todos, err := Todos(ctx, space)
+	switch {
+	case agentErrors.IsKind(err, agentErrors.KindInvalidInput):
+		// 模型可经 workspace_write 覆盖清单；只丢待办，获批计划与索引照常给出。
+		parts = append(parts, todosBrokenNote)
+	case err != nil:
+		return nil, err
+	case len(todos) > 0:
 		var b strings.Builder
 		b.WriteString("当前待办：")
 		for _, t := range todos {
@@ -217,14 +242,61 @@ func annotate(span []llm.Message, todos []coding.Todo) string {
 		}
 		parts = append(parts, b.String())
 	}
-	return strings.Join(parts, "\n\n")
+	prefix, _ := ownPrefix(ctx)
+	plan, err := space.Read(ctx, taskspace.ClassPlan, prefix+taskspace.KeyApproved)
+	if agentErrors.IsKind(err, agentErrors.KindNotFound) {
+		return parts, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	body := plan.Body
+	if len(body) > approvedNoteBytes {
+		body = truncateBytes(body, approvedNoteBytes)
+	}
+	return append(parts, fmt.Sprintf("获批计划（plan/%s v%d）：\n%s", plan.Key, plan.Version, body)), nil
+}
+
+// taskspaceNote 汇总当前写前缀下的待办、获批计划与视图内的条目索引。
+func taskspaceNote(ctx context.Context, space taskspace.Space) (string, error) {
+	var parts []string
+	// 只读视图没有自己的前缀，也就没有自己的待办与获批计划，只列条目索引。
+	if _, ok := ownPrefix(ctx); ok {
+		own, err := ownNote(ctx, space)
+		if err != nil {
+			return "", err
+		}
+		parts = append(parts, own...)
+	}
+	entries, err := space.List(ctx, "", "")
+	if err != nil {
+		return "", err
+	}
+	if len(entries) > 0 {
+		var b strings.Builder
+		b.WriteString("工作区条目（正文用 workspace_read 读取）：")
+		shown := entries[max(0, len(entries)-indexNoteEntries):]
+		for _, e := range shown {
+			fmt.Fprintf(&b, "\n- %s/%s v%d", e.Class, e.Key, e.Version)
+		}
+		if n := len(entries) - len(shown); n > 0 {
+			fmt.Fprintf(&b, "\n另有 %d 条较早的条目未列出。", n)
+		}
+		parts = append(parts, b.String())
+	}
+	return strings.Join(parts, "\n\n"), nil
 }
 
 // thrashNote 在连续几次压缩之间都没有修改文件或提交时附在摘要后。常见两种循环：要同时看的文件放不进上下文，
 // 读进来就被压缩掉再读；反复调试，输出随即被压缩，结论留不下来。压缩删掉了历史，loop-detect 看不到这些重复。
 // 次数从旧摘要的附注中解析，持久运行恢复时结果一致。
 const thrashNote = "注意：上下文空间有限，连续 %d 次压缩之间没有修改文件或提交，读到的内容和调试输出随即被压缩掉。" +
-	"不要一次读入多个文件，也不要反复调试同一处；根据摘要中已有的结论直接修改，或换一种思路；需要保留的发现先用 todo_write 记下。"
+	"不要一次读入多个文件，也不要反复调试同一处；根据摘要中已有的结论直接修改，或换一种思路。"
+
+// thrashNoteTaskspace 在装配了 taskspace 组件时接在停滞提示后。
+const thrashNoteTaskspace = "需要保留的发现先用 workspace_write 记为 note。"
+
+const todosBrokenNote = "待办清单无法解析，用 todo_write 重写。"
 
 var thrashCount = regexp.MustCompile(`连续 (\d+) 次压缩之间没有修改文件或提交`)
 

@@ -71,34 +71,6 @@ func TestChangesAndRevert(t *testing.T) {
 	require.Empty(t, w.Changes())
 }
 
-func TestTodoWrite(t *testing.T) {
-	w := newTestWorkspace(t)
-	res := mustSucceed(t, w, ToolTodoWrite, map[string]any{"todos": []any{
-		map[string]any{"content": "跑测试", "status": "completed"},
-		map[string]any{"content": "修 bug", "status": "in_progress"},
-		map[string]any{"content": "提交", "status": "pending"},
-	}})
-	require.Equal(t, 3, res["total"])
-	require.Equal(t, 1, res["completed"])
-	todos := w.Todos()
-	require.Equal(t, Todo{Content: "修 bug", Status: TodoInProgress}, todos[1])
-	todos[0].Content = "changed"
-	require.Equal(t, "跑测试", w.Todos()[0].Content, "Todos returns a copy")
-
-	for _, bad := range [][]any{
-		{map[string]any{"content": "a", "status": "in_progress"}, map[string]any{"content": "b", "status": "in_progress"}},
-		{map[string]any{"content": "a", "status": "done"}},
-		{map[string]any{"content": " ", "status": "pending"}},
-	} {
-		_, err := call(t, w, ToolTodoWrite, map[string]any{"todos": bad})
-		require.Error(t, err)
-	}
-	require.Len(t, w.Todos(), 3, "invalid lists do not replace the current one")
-
-	mustSucceed(t, w, ToolTodoWrite, map[string]any{"todos": []any{}})
-	require.Empty(t, w.Todos())
-}
-
 func TestProjectInstructions(t *testing.T) {
 	w := newTestWorkspace(t)
 	got, err := w.ProjectInstructions(context.Background())

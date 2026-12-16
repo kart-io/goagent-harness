@@ -18,7 +18,7 @@ GoAgent 提供模型与工具循环、类型化工作流、持久恢复、预算
 |---|---|
 | [`planning`](planning/README_CN.md) | 目标解析、固定槽依赖执行、证据验收与有界重规划（[English](planning/README.md)） |
 | `preset` | 配置加载、分层合并、组件装配、策略与沙箱校验、装配清单 |
-| `tools/coding` | 工作区读写编辑、检索、命令、Git、待办 |
+| `tools/coding` | 工作区读写编辑、检索、命令、Git |
 | `integration` | 通过公开 API 验证 Harness 与 GoAgent 持久图、审批和工具执行的组合 |
 | `sandbox` | 文件/网络策略、Docker/本机执行、供应商无关 Provider 与受管会话 |
 | `permissions` | Agent 会话权限、单次提权、角色模板与父子权限交集 |

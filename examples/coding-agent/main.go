@@ -18,6 +18,8 @@ import (
 	"github.com/kart-io/goagent-harness/preset"
 	"github.com/kart-io/goagent-harness/tools/coding"
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/taskspace"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/llm/providers"
 	"github.com/kart-io/goagent/tools"
@@ -61,6 +63,8 @@ func hostLayer() (preset.Source, error) {
 			// 放行读取、检索与编辑；git_commit 获批后可整工具"本会话允许"。
 			map[string]any{"id": "permissions", "use": "permissions", "config": map[string]any{"base": "coding"}},
 			map[string]any{"id": "spill", "use": "spill"},
+			// workspace_* 与 todo_write：任务工作区的条目与待办清单。
+			map[string]any{"id": "taskspace", "use": "taskspace"},
 		},
 	}}}
 	data, err := yaml.Marshal(doc)
@@ -98,11 +102,27 @@ func run(apiKey string) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(artifacts) }()
+	// 任务工作区由宿主创建并拥有其 Store；放在仓库之外，Agent 只能经 workspace_* 工具访问。
+	// 示例退出即删除目录；要跨进程接着用，宿主改用固定目录并保留它。
+	spaceDir, err := os.MkdirTemp("", "coding-agent-taskspace-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(spaceDir) }()
+	store, err := durable.NewFileStore(spaceDir)
+	if err != nil {
+		return err
+	}
+	space, err := taskspace.New(store, taskspace.Config{})
+	if err != nil {
+		return err
+	}
 	var ws *coding.Workspace
 	asm, err := preset.Build(context.Background(), coder, preset.Host{
 		Root:        root,
 		ArtifactDir: artifacts,
 		Trust:       &preset.MemoryTrustStore{},
+		Taskspace:   space,
 		// 示例的审批人自动选择"本会话允许"并打印授权范围。
 		Approver: tools.ApproverFunc(func(_ context.Context, req tools.ApprovalRequest) (tools.ApprovalResult, error) {
 			scope := "仅本次"
@@ -112,13 +132,18 @@ func run(apiKey string) error {
 			fmt.Printf("  [审批] %s %v → 自动批准（%s）\n", req.Call.Tool, req.Call.Args, scope)
 			return tools.ApprovalResult{Outcome: tools.ApprovalAllowedSession}, nil
 		}),
-		Dispatch: tools.DispatchConfig{OnResult: func(_ context.Context, r tools.DispatchResult) error {
+		Dispatch: tools.DispatchConfig{OnResult: func(ctx context.Context, r tools.DispatchResult) error {
 			fmt.Printf("→ %s %v\n", r.Name, r.Args)
 			if msg, ok := tools.RejectedResult(r.Output); ok {
 				fmt.Printf("  ✗ %s\n", msg)
 			}
-			if r.Name == coding.ToolTodoWrite {
-				for _, todo := range ws.Todos() {
+			if r.Name == preset.ToolTodoWrite {
+				todos, err := preset.Todos(ctx, space)
+				if err != nil {
+					fmt.Printf("  ✗ 读取待办: %v\n", err)
+					return nil
+				}
+				for _, todo := range todos {
 					fmt.Printf("  [%s] %s\n", todo.Status, todo.Content)
 				}
 			}
@@ -152,6 +177,8 @@ func run(apiKey string) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	// 同一 Store 上绑定同一个任务的多次运行，能接着读到上次的待办与记录。
+	ctx = taskspace.WithTask(ctx, "coding-demo")
 	out, err := agent.AsRunnable().Invoke(ctx, task)
 	if err != nil {
 		return err

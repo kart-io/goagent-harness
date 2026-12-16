@@ -11,6 +11,8 @@ import (
 	"github.com/kart-io/goagent-harness/tools/coding"
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/constants"
+	"github.com/kart-io/goagent/core/taskspace"
+	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -35,18 +37,19 @@ const (
 type PlanModeConfig struct {
 	// Initial 表示会话开始时处于计划模式，默认 true。
 	Initial *bool `yaml:"initial"`
-	// Allow 是计划模式中可以调用的工具。默认为只读的编码工具、todo_write、read_spill 与 load_skill。
+	// Allow 是计划模式中可以调用的工具。默认为只读的编码工具、todo_write、workspace_*、read_spill 与 load_skill。
 	Allow []string `yaml:"allow"`
 }
 
 var defaultPlanAllow = []string{
 	coding.ToolReadFile, coding.ToolGlob, coding.ToolGrep, coding.ToolGitStatus, coding.ToolGitDiff, coding.ToolGitLog,
-	coding.ToolTodoWrite, constants.ToolReadSpill, ToolLoadSkill,
+	ToolTodoWrite, constants.ToolWorkspaceList, constants.ToolWorkspaceRead, constants.ToolWorkspaceWrite,
+	constants.ToolReadSpill, ToolLoadSkill,
 }
 
 func init() {
 	Register(Spec[PlanModeConfig]{
-		Name: ComponentPlanMode, Version: "1", Singleton: true,
+		Name: ComponentPlanMode, Version: "2", Singleton: true,
 		Validate: func(c *PlanModeConfig) error {
 			if c.Initial == nil {
 				on := true
@@ -63,7 +66,7 @@ func init() {
 
 func buildPlanMode(_ context.Context, a *Assembler, c *PlanModeConfig) error {
 	p := &planMode{initial: *c.Initial, allow: c.Allow, active: map[string]bool{}}
-	a.AddTools(p.enterTool(), p.exitTool())
+	a.AddTools(p.enterTool(), p.exitTool(a))
 	// 进入计划模式只会收紧权限，无需审批；退出总要审批，项目层的 allow 越不过 ask。
 	a.AddRules([]policy.Rule{{Tool: ToolEnterPlanMode, Decision: policy.Allow}, {Tool: ToolExitPlanMode, Decision: policy.Ask}}, nil, false)
 	a.AddPreHook(p.pre)
@@ -170,15 +173,87 @@ func (p *planMode) enterTool() interfaces.Tool {
 		})
 }
 
-func (p *planMode) exitTool() interfaces.Tool {
-	return tools.NewBaseTool(ToolExitPlanMode,
+// exitTool 获批后把计划写入任务工作区的 plan/approved；没有工作区、运行未绑定任务或视图不可写时只切换模式。
+type exitTool struct {
+	*tools.BaseTool
+	p *planMode
+	a *Assembler
+}
+
+func (p *planMode) exitTool(a *Assembler) interfaces.Tool {
+	t := &exitTool{p: p, a: a}
+	t.BaseTool = tools.NewBaseTool(ToolExitPlanMode,
 		"提交计划并请求退出计划模式。plan 是完整的实施计划（Markdown），审批人批准后才能开始修改。",
 		`{"type":"object","properties":{"plan":{"type":"string","description":"完整的实施计划（Markdown）"}},"required":["plan"],"additionalProperties":false}`,
-		func(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
-			if plan, _ := input.Args["plan"].(string); strings.TrimSpace(plan) == "" {
-				return tools.Rejected("plan must not be empty", nil), nil
-			}
-			p.set(tools.SessionIDFrom(ctx), false)
-			return &interfaces.ToolOutput{Success: true, Result: planResult{PlanMode: planExited, Message: "计划已获批准，已退出计划模式，可以开始执行"}}, nil
+		t.invoke)
+	return t
+}
+
+// approvedKey 返回获批计划的键；不写工作区时返回 false。组件装配顺序不定，工作区在调用时才取。
+func (t *exitTool) approvedKey(ctx context.Context) (taskspace.Space, string, bool) {
+	space := t.a.taskspace
+	if space == nil || taskspace.TaskFrom(ctx) == "" {
+		return nil, "", false
+	}
+	prefix, ok := ownPrefix(ctx)
+	return space, prefix + taskspace.KeyApproved, ok
+}
+
+// Validate 实现 interfaces.ValidatableTool：写不进去的计划在审批前就退回模型，免得审批人白批一次。
+// 子 Agent 嵌套过深时前缀会让键超长，这不是模型能改的，但同样不该先审批。
+func (t *exitTool) Validate(ctx context.Context, input *interfaces.ToolInput) error {
+	_, key, ok := t.approvedKey(ctx)
+	if !ok {
+		return nil
+	}
+	if err := taskspace.CheckKey(key); err != nil {
+		return &tools.ArgumentError{Message: "the approved plan cannot be stored in the task workspace: " + err.Error()}
+	}
+	plan, _ := input.Args["plan"].(string)
+	spec, _ := taskspace.SpecOf(taskspace.ClassPlan)
+	if len(plan) > spec.MaxBody {
+		return &tools.ArgumentError{Message: fmt.Sprintf("plan is %d bytes, over the %d byte limit", len(plan), spec.MaxBody)}
+	}
+	return nil
+}
+
+func (t *exitTool) invoke(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
+	plan, _ := input.Args["plan"].(string)
+	if strings.TrimSpace(plan) == "" {
+		return tools.Rejected("plan must not be empty", nil), nil
+	}
+	if space, key, ok := t.approvedKey(ctx); ok {
+		_, err := space.Write(ctx, taskspace.Put{
+			Class: taskspace.ClassPlan, Key: key, Body: plan, System: true, WriteKey: todoWriteKey(ctx, input),
 		})
+		if rejectable(err) {
+			return tools.Rejected(rejectMessage(err), nil), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	return t.exited(ctx), nil
+}
+
+func (t *exitTool) exited(ctx context.Context) *interfaces.ToolOutput {
+	t.p.set(tools.SessionIDFrom(ctx), false)
+	return &interfaces.ToolOutput{Success: true, Result: planResult{PlanMode: planExited, Message: "计划已获批准，已退出计划模式，可以开始执行"}}
+}
+
+// Reconcile 实现 tools.ReconcilableTool：获批计划已写入时直接退出计划模式，否则交给 Dispatcher 重跑。
+func (t *exitTool) Reconcile(ctx context.Context, input *interfaces.ToolInput) (*interfaces.ToolOutput, bool, error) {
+	writeKey := todoWriteKey(ctx, input)
+	space, key, ok := t.approvedKey(ctx)
+	if writeKey == "" || !ok {
+		return nil, false, nil
+	}
+	_, found, err := space.Recall(ctx, taskspace.ClassPlan, key, writeKey)
+	if agentErrors.IsKind(err, agentErrors.KindPermissionDenied) {
+		return nil, false, nil
+	}
+	if err != nil || !found {
+		return nil, false, err
+	}
+	return t.exited(ctx), true, nil
 }

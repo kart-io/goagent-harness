@@ -365,7 +365,7 @@ func TestToolsWorkWithDispatcher(t *testing.T) {
 	for _, tool := range d.Tools() {
 		model[tool.Name()] = tool
 	}
-	require.Len(t, model, 12)
+	require.Len(t, model, 11)
 
 	ctx := context.Background()
 	out, err := model[ToolWriteFile].Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"path": "x.go", "content": "package x\n"}})

@@ -1,5 +1,5 @@
 // Package coding 提供 AI 编码 Agent 的工作区工具：读写与精确编辑文件、glob/grep 检索、
-// 在工作区内执行命令、git 操作与待办清单。文件与命令分别经 env.FileSystem 与 env.Executor 访问，
+// 在工作区内执行命令与 git 操作。文件与命令分别经 env.FileSystem 与 env.Executor 访问，
 // 替换实现（如 env.DockerExecutor）即可整体迁移执行位置。权限与审批由 tools.Pipeline 承担。
 package coding
 
@@ -35,8 +35,6 @@ type Workspace struct {
 	maxOutputBytes int
 	linter         Linter
 
-	mu    sync.Mutex
-	todos []Todo
 	// editMu 让编辑的"读取当前内容、计算、写回"串行，同一轮并发编辑同一文件不会因版本冲突被拒。
 	editMu sync.Mutex
 }
@@ -133,7 +131,6 @@ func (w *Workspace) Tools() []interfaces.Tool {
 		newGitDiffTool(w),
 		newGitLogTool(w),
 		newGitCommitTool(w),
-		newTodoWriteTool(w),
 	}
 }
 
