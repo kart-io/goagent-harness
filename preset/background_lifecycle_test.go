@@ -118,8 +118,8 @@ func TestBackgroundSandboxFollowsChildRun(t *testing.T) {
 	require.Len(t, provider.environments, 2)
 	require.Zero(t, provider.environments[idA].destroyed.Load())
 	close(finish)
-	waitChild(t, second, "child-a", background.StatusCompleted)
-	waitChild(t, second, "child-b", background.StatusCompleted)
+	waitChild(t, second, callKey("child-a"), background.StatusCompleted)
+	waitChild(t, second, callKey("child-b"), background.StatusCompleted)
 	require.Eventually(t, func() bool {
 		d := provider.destroyedSnapshot()
 		return d[idA] == 1 && d[idB] == 1
@@ -140,7 +140,7 @@ func TestBackgroundSandboxKeepsHostRetainedInstance(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
 	spawnTool(t, asm, "child")
-	record := waitChild(t, m, "child", background.StatusCompleted)
+	record := waitChild(t, m, callKey("child"), background.StatusCompleted)
 	require.Empty(t, record.Resources, "不是 child 持有的资源")
 	time.Sleep(30 * time.Millisecond)
 	require.Len(t, provider.environments, 1)
@@ -167,7 +167,7 @@ func TestBackgroundSandboxKeepsBorrowedInstance(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
 	spawnTool(t, asm, "child")
-	waitChild(t, m, "child", background.StatusCompleted)
+	waitChild(t, m, callKey("child"), background.StatusCompleted)
 	require.Equal(t, borrowed.ID(), used.Load())
 	time.Sleep(30 * time.Millisecond)
 	require.Zero(t, provider.environments[borrowed.ID()].destroyed.Load(), "不删除借用的实例")
@@ -221,10 +221,10 @@ func TestBackgroundSandboxNestedUnderMiddleLayer(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	require.Empty(t, provider.requests)
 	runManager(t, m)
-	out, err := byToolName(asm)["agent_middle"].Invoke(context.Background(), &interfaces.ToolInput{ExecutionKey: "child", Args: map[string]any{"task": "x"}})
+	out, err := byToolName(asm)["agent_middle"].Invoke(context.Background(), &interfaces.ToolInput{CallID: "c", ExecutionKey: "child", Args: map[string]any{"task": "x"}})
 	require.NoError(t, err)
 	require.True(t, out.Success)
-	record := waitChild(t, m, "child", background.StatusCompleted)
+	record := waitChild(t, m, callKey("child"), background.StatusCompleted)
 	require.Len(t, record.Resources, 1)
 	require.Eventually(t, func() bool {
 		d := provider.destroyedSnapshot()
@@ -264,7 +264,7 @@ func TestBackgroundChildRejectsChangedManifestAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, second)
-	record := waitChild(t, second, "child", background.StatusFailed)
+	record := waitChild(t, second, callKey("child"), background.StatusFailed)
 	require.Equal(t, "manifest_changed", record.FailureKind)
 	require.Zero(t, runs.Load())
 }
@@ -331,7 +331,7 @@ func TestBackgroundApprovalWaitsAndResumesAcrossRestart(t *testing.T) {
 	require.NoError(t, err)
 	stop := runManager(t, first)
 	spawnTool(t, asm, "child")
-	record := waitChild(t, first, "child", background.StatusWaiting)
+	record := waitChild(t, first, callKey("child"), background.StatusWaiting)
 	require.Len(t, record.Waits, 1)
 	require.Eventually(t, func() bool { return len(firstLog.all()) == 1 }, 30*time.Second, 2*time.Millisecond)
 	require.Equal(t, background.StatusWaiting, firstLog.all()[0].Status)
@@ -350,11 +350,11 @@ func TestBackgroundApprovalWaitsAndResumesAcrossRestart(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, second)
 	time.Sleep(30 * time.Millisecond)
-	record = waitChild(t, second, "child", background.StatusWaiting)
+	record = waitChild(t, second, callKey("child"), background.StatusWaiting)
 	key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-	require.ErrorContains(t, second.Resume(context.Background(), "child", map[string]string{"forged": ApprovalAllow}), "forged")
-	require.NoError(t, second.Resume(context.Background(), "child", map[string]string{key: ApprovalAllow}))
-	record = waitChild(t, second, "child", background.StatusCompleted)
+	require.ErrorContains(t, second.Resume(context.Background(), callKey("child"), map[string]string{"forged": ApprovalAllow}), "forged")
+	require.NoError(t, second.Resume(context.Background(), callKey("child"), map[string]string{key: ApprovalAllow}))
+	record = waitChild(t, second, callKey("child"), background.StatusCompleted)
 	require.Equal(t, "读完了", record.Result)
 	next.mu.Lock()
 	defer next.mu.Unlock()
@@ -371,10 +371,10 @@ func TestBackgroundApprovalDenyAndUnknownInputReject(t *testing.T) {
 			defer func() { require.NoError(t, asm.Close()) }()
 			runManager(t, m)
 			spawnTool(t, asm, "child")
-			record := waitChild(t, m, "child", background.StatusWaiting)
+			record := waitChild(t, m, callKey("child"), background.StatusWaiting)
 			key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-			require.NoError(t, m.Resume(context.Background(), "child", map[string]string{key: input}))
-			require.Equal(t, "被拒绝了", waitChild(t, m, "child", background.StatusCompleted).Result)
+			require.NoError(t, m.Resume(context.Background(), callKey("child"), map[string]string{key: input}))
+			require.Equal(t, "被拒绝了", waitChild(t, m, callKey("child"), background.StatusCompleted).Result)
 			model.mu.Lock()
 			defer model.mu.Unlock()
 			last, _ := json.Marshal(model.seen[len(model.seen)-1])
@@ -398,7 +398,7 @@ func TestBackgroundApprovalNeverStillRejects(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
 	spawnTool(t, asm, "child")
-	waitChild(t, m, "child", background.StatusCompleted)
+	waitChild(t, m, callKey("child"), background.StatusCompleted)
 }
 
 // 重启后没有父调用的 ctx：预算和会话身份都要恢复，权限判断与开始时相同。
@@ -419,7 +419,7 @@ func TestBackgroundChildKeepsBudgetAndSessionAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	stop := runManager(t, first)
 	ctx := tools.WithSessionID(budget.WithController(context.Background(), controller), "session-1")
-	out, err := byToolName(asm)["agent_worker"].Invoke(ctx, &interfaces.ToolInput{ExecutionKey: "child", Args: map[string]any{"task": "x"}})
+	out, err := byToolName(asm)["agent_worker"].Invoke(ctx, &interfaces.ToolInput{CallID: "c", ExecutionKey: "child", Args: map[string]any{"task": "x"}})
 	require.NoError(t, err)
 	require.True(t, out.Success)
 	<-entered
@@ -438,7 +438,7 @@ func TestBackgroundChildKeepsBudgetAndSessionAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, second)
-	waitChild(t, second, "child", background.StatusCompleted)
+	waitChild(t, second, callKey("child"), background.StatusCompleted)
 	require.Equal(t, "session-1", session.Load())
 	require.True(t, hasBudget.Load())
 }
@@ -460,11 +460,11 @@ func TestBackgroundStatusToolIsScopedToOwner(t *testing.T) {
 	require.NotNil(t, status)
 	require.True(t, interfaces.DescribeTool(status).ReadOnly, "查询状态是只读调用")
 	require.False(t, interfaces.DescribeTool(tool).ReadOnly, "启动子工作不是只读调用")
-	_, err = tool.Invoke(owner, &interfaces.ToolInput{ExecutionKey: "child", Args: map[string]any{"task": "x"}})
+	_, err = tool.Invoke(owner, &interfaces.ToolInput{CallID: "c", ExecutionKey: "child", Args: map[string]any{"task": "x"}})
 	require.NoError(t, err)
-	waitChild(t, m, "child", background.StatusCompleted)
+	waitChild(t, m, callKey("child"), background.StatusCompleted)
 
-	out, err := status.Invoke(owner, &interfaces.ToolInput{Args: map[string]any{"child_id": "child"}})
+	out, err := status.Invoke(owner, &interfaces.ToolInput{Args: map[string]any{"child_id": callKey("child")}})
 	require.NoError(t, err)
 	result := out.Result.(map[string]any)
 	require.Equal(t, "completed", result["status"])
@@ -472,7 +472,7 @@ func TestBackgroundStatusToolIsScopedToOwner(t *testing.T) {
 	require.NotContains(t, result, "input")
 
 	for name, ctx := range map[string]context.Context{"别的会话": tools.WithSessionID(context.Background(), "other"), "无会话": context.Background()} {
-		out, err = status.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"child_id": "child"}})
+		out, err = status.Invoke(ctx, &interfaces.ToolInput{Args: map[string]any{"child_id": callKey("child")}})
 		require.NoError(t, err, name)
 		_, rejected := tools.RejectedResult(out)
 		require.True(t, rejected, name)
@@ -482,7 +482,7 @@ func TestBackgroundStatusToolIsScopedToOwner(t *testing.T) {
 	missing, rejected := tools.RejectedResult(out)
 	require.True(t, rejected)
 	denied, _ := tools.RejectedResult(func() *interfaces.ToolOutput {
-		o, _ := status.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"child_id": "child"}})
+		o, _ := status.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"child_id": callKey("child")}})
 		return o
 	}())
 	require.Equal(t, missing, denied, "不泄露其他所有者的子工作是否存在")
@@ -509,21 +509,21 @@ func TestBackgroundStatusToolSkipsTaintApproval(t *testing.T) {
 	u.AddTaint("tool:fetch")
 	tainted := state.WithUnifiedState(owner, u)
 
-	_, err = byToolName(asm)["agent_worker"].Invoke(owner, &interfaces.ToolInput{ExecutionKey: "child", Args: map[string]any{"task": "x"}})
+	_, err = byToolName(asm)["agent_worker"].Invoke(owner, &interfaces.ToolInput{CallID: "c", ExecutionKey: "child", Args: map[string]any{"task": "x"}})
 	require.NoError(t, err)
-	waitChild(t, m, "child", background.StatusCompleted)
+	waitChild(t, m, callKey("child"), background.StatusCompleted)
 
-	out, err := byToolName(asm)["agent_worker_status"].Invoke(tainted, &interfaces.ToolInput{Args: map[string]any{"child_id": "child"}})
+	out, err := byToolName(asm)["agent_worker_status"].Invoke(tainted, &interfaces.ToolInput{Args: map[string]any{"child_id": callKey("child")}})
 	require.NoError(t, err)
 	require.Equal(t, "completed", out.Result.(map[string]any)["status"])
 	require.Zero(t, asked.Load(), "查询状态不触发审批")
 
 	// 对照：同一污点上下文下，非只读的启动工具要审批。
-	_, err = byToolName(asm)["agent_worker"].Invoke(tainted, &interfaces.ToolInput{ExecutionKey: "probe", Args: map[string]any{"task": "x"}})
+	_, err = byToolName(asm)["agent_worker"].Invoke(tainted, &interfaces.ToolInput{CallID: "c", ExecutionKey: "probe", Args: map[string]any{"task": "x"}})
 	require.NoError(t, err)
 	require.EqualValues(t, 1, asked.Load(), "启动子工作不是只读调用，污点后要审批")
 	// 宿主自行绑定状态的上下文会被 builder 拒绝，探针以失败收场。
-	waitChild(t, m, "probe", background.StatusFailed)
+	waitChild(t, m, callKey("probe"), background.StatusFailed)
 }
 
 // 状态查询没有副作用：调用中断后用同一 CallID 恢复时重新查询，不停下等宿主核对。
@@ -579,7 +579,7 @@ func TestBackgroundSandboxDestroyedWhenOpenFailsAfterAllocation(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
 	spawnTool(t, asm, "child")
-	waitChild(t, m, "child", background.StatusFailed)
+	waitChild(t, m, callKey("child"), background.StatusFailed)
 	snapshot := provider.destroyedSnapshot()
 	require.Len(t, snapshot, 1)
 	for id, destroyed := range snapshot {
@@ -608,7 +608,7 @@ func TestBackgroundSandboxChildCanNestBackground(t *testing.T) {
 	inner := make(chan string, 1)
 	host.RunAgent = func(ctx context.Context, asm *Assembly, task string) (string, error) {
 		if tool, ok := byToolName(asm)["agent_leaf"]; ok {
-			out, err := tool.Invoke(ctx, &interfaces.ToolInput{ExecutionKey: "inner", Args: map[string]any{"task": "内层"}})
+			out, err := tool.Invoke(ctx, &interfaces.ToolInput{CallID: "c", ExecutionKey: "inner", Args: map[string]any{"task": "内层"}})
 			if err != nil {
 				return "", err
 			}
@@ -626,7 +626,7 @@ func TestBackgroundSandboxChildCanNestBackground(t *testing.T) {
 	require.Empty(t, provider.requests, "Build 不分配实例")
 	stop := runManager(t, first)
 	spawnTool(t, asm, "outer")
-	innerChild := waitChild(t, first, "outer", background.StatusCompleted).Result
+	innerChild := waitChild(t, first, callKey("outer"), background.StatusCompleted).Result
 	innerID := <-inner
 	stop()
 	require.NoError(t, asm.Close())
@@ -693,13 +693,13 @@ func TestBackgroundForegroundGrandchildApprovalResumes(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
 	spawnTool(t, asm, "child")
-	record := waitChild(t, m, "child", background.StatusWaiting)
+	record := waitChild(t, m, callKey("child"), background.StatusWaiting)
 	approval, err := ApprovalOf(record.Waits[0])
 	require.NoError(t, err)
 	require.Equal(t, "read_file", approval.Tool)
 	key := record.Waits[0].Path[len(record.Waits[0].Path)-1].Key
-	require.NoError(t, m.Resume(context.Background(), "child", map[string]string{key: ApprovalAllow}))
-	require.Equal(t, "完成", waitChild(t, m, "child", background.StatusCompleted).Result)
+	require.NoError(t, m.Resume(context.Background(), callKey("child"), map[string]string{key: ApprovalAllow}))
+	require.Equal(t, "完成", waitChild(t, m, callKey("child"), background.StatusCompleted).Result)
 	model.mu.Lock()
 	defer model.mu.Unlock()
 	seen, _ := json.Marshal(model.seen)
@@ -867,7 +867,7 @@ func TestCrashAfterAllocationRecoversInstanceByScope(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
-	waitChild(t, m, "child", background.StatusCompleted)
+	waitChild(t, m, callKey("child"), background.StatusCompleted)
 	require.Equal(t, leaked, used.Load(), "连回崩溃前分配的实例")
 	require.Eventually(t, func() bool { return len(provider.instances()) == 0 }, 30*time.Second, 2*time.Millisecond, "结束后销毁")
 	require.NoError(t, host.Sandboxes.Close(context.Background()))
@@ -907,7 +907,7 @@ func TestCrashBeforeAllocationCreatesInstance(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
-	waitChild(t, m, "child", background.StatusCompleted)
+	waitChild(t, m, callKey("child"), background.StatusCompleted)
 	require.Eventually(t, func() bool { return len(provider.instances()) == 0 }, 30*time.Second, 2*time.Millisecond)
 	problems, err := m.Problems(context.Background())
 	require.NoError(t, err)
@@ -938,7 +938,7 @@ func TestKilledBeforeReentryDestroysRecoveredInstance(t *testing.T) {
 		defer release()
 	}
 	runManager(t, m)
-	require.NoError(t, m.Kill(context.Background(), "child"))
+	require.NoError(t, m.Kill(context.Background(), callKey("child")))
 	require.Eventually(t, func() bool { return len(provider.instances()) == 0 }, 30*time.Second, 2*time.Millisecond, "实例被销毁，没有泄漏")
 	require.NoError(t, host.Sandboxes.Close(context.Background()))
 }
@@ -963,7 +963,7 @@ func TestCrashWithoutFinderIsReportedToHost(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
-	require.Equal(t, "sandbox_unknown", waitChild(t, m, "child", background.StatusFailed).FailureKind)
+	require.Equal(t, "sandbox_unknown", waitChild(t, m, callKey("child"), background.StatusFailed).FailureKind)
 	require.Zero(t, runs.Load())
 	require.Len(t, provider.instances(), 1, "没有新建第二个实例")
 	var problems []effects.Record
@@ -984,7 +984,7 @@ func TestCreateFailureLeavesNoProblem(t *testing.T) {
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
 	spawnTool(t, asm, "child")
-	record := waitChild(t, m, "child", background.StatusFailed)
+	record := waitChild(t, m, callKey("child"), background.StatusFailed)
 	require.Empty(t, record.Resources)
 	time.Sleep(30 * time.Millisecond)
 	problems, err := m.Problems(context.Background())
@@ -1036,7 +1036,7 @@ func spawnSandboxChild(t *testing.T, provider sandbox.Provider) (*background.Man
 func TestCreateResponseLostInstanceIsDestroyed(t *testing.T) {
 	files := &fileProvider{dir: t.TempDir()}
 	m, host := spawnSandboxChild(t, lostResponseFindingProvider{lostResponseProvider{files}})
-	waitChild(t, m, "child", background.StatusFailed)
+	waitChild(t, m, callKey("child"), background.StatusFailed)
 	require.Eventually(t, func() bool { return len(files.instances()) == 0 }, 30*time.Second, 2*time.Millisecond, "实例被查回并删除")
 	problems, err := m.Problems(context.Background())
 	require.NoError(t, err)
@@ -1048,7 +1048,7 @@ func TestCreateResponseLostInstanceIsDestroyed(t *testing.T) {
 func TestCreateResponseLostWithoutFinderIsReported(t *testing.T) {
 	files := &fileProvider{dir: t.TempDir()}
 	m, host := spawnSandboxChild(t, lostResponseProvider{files})
-	waitChild(t, m, "child", background.StatusFailed)
+	waitChild(t, m, callKey("child"), background.StatusFailed)
 	var problems []effects.Record
 	require.Eventually(t, func() bool {
 		var err error
@@ -1101,7 +1101,7 @@ func TestChildReportsInstanceGoneAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
-	require.Equal(t, "sandbox_gone", waitChild(t, m, "child", background.StatusFailed).FailureKind)
+	require.Equal(t, "sandbox_gone", waitChild(t, m, callKey("child"), background.StatusFailed).FailureKind)
 	// 重新进入连接一次，释放连接一次；实例不存在就算删除成功，不反复重试。
 	require.Eventually(t, func() bool { return provider.connects.Load() == 2 }, 30*time.Second, 2*time.Millisecond)
 	time.Sleep(200 * time.Millisecond)

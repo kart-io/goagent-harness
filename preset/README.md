@@ -237,7 +237,7 @@ presets:
 - 权限取交集：子 Agent 的每次调用先经过父 Agent 的调用前钩子与守卫（含父 Agent 的权限规则），模式、目录与网络和环境变量传递不得超过父 Agent；实时会话策略和祖先版本也会校验，父 Agent 的 `approval: never` 同样适用。
 - `toolFilter` 在初始化之前生效：被完全过滤掉的组件（如允许列表中没有其工具的 MCP 服务）不初始化。允许列表引用不存在的工具时 Build 失败。
 - preset 引用有环时 Load 失败；嵌套深度超过 `maxDepth` 时 Build 失败。关闭父 Agent 同时关闭子 Agent。
-- `mode: background` 时工具立即返回 `child_id`，子 Agent 由 `Host.Background`（[`background.Manager`](../background)）持有，有稳定身份，重启后找回，完成后通知所有者。需要持久运行提供的 `ExecutionKey`。权限与前台相同。
+- `mode: background` 时工具立即返回 `child_id`，子 Agent 由 `Host.Background`（[`background.Manager`](../background)）持有，有稳定身份，重启后找回，完成后通知所有者。需要持久运行提供的 `ExecutionKey` 与 `CallID`，`child_id` 是由二者派生的调用级执行键；缺任一项时调用被拒绝。权限与前台相同。
   - 另提供 `<toolName>_status` 查询工具，只看得到当前所有者的子工作；它和其他工具一样需要权限规则放行。它声明了 `ReadOnly`：运行被不可信输出污点后调用它不需要审批。不要把 `tools/middleware` 的结果缓存套在它上面，否则会一直返回第一次查到的状态。
   - 不调用 `Host.Approver`：需要审批时子工作进入 `waiting` 并通知所有者。宿主用 `ApprovalOf` 取出调用内容，用 `Manager.Resume` 和 `ApprovalAllow`、`ApprovalDeny` 答复，其他值按拒绝处理。
   - 目标 preset 使用托管沙箱时，`Build` 不分配实例：每个 child 运行时分配自己的实例，重启后连回，结束时销毁。`Registry.Namespace` 须在重启后保持不变，Provider 须支持 `Connect`。宿主用 `Resolve` 借出或保留的实例由宿主负责。
@@ -275,6 +275,11 @@ ctx = taskspace.WithTask(ctx, taskID) // 运行前绑定任务
 - 宿主创建并拥有 `Space` 及其存储，preset 不关闭它。运行 ctx 没有绑定任务时，工作区工具全部被拒绝。
 - `workspace_list`、`workspace_read`、`workspace_write` 来自 GoAgent `tools/taskspace`；组件放行这三个工具与 `todo_write`。
 - `todo_write` 把待办清单整体写入 `plan/<前缀>todos`，前缀取当前视图里最短的可写前缀（主 Agent 为空），只读视图下被拒绝；清单随工作区落盘，进程重启或换会话后仍在。宿主用 `preset.Todos(ctx, space)` 读取，清单被写成非 JSON 时返回 `KindInvalidInput`。持久运行中调用已开始但未完成时，恢复后按写入键核对是否已写入，不重复写。
+- 子 Agent 与规划成员拿到父级视图的派生视图：读范围同父级，写范围是父级最短可写前缀下的 `agents/<名>/<实例>/`，父级只读时子级也只读；父运行未绑定任务时子级也不绑定。
+  - 前台子 Agent 的名是工具名（如 `agent_worker`）。持久运行中带 `CallID` 的调用，实例由调用级执行键哈希得出，重放与重启后不变；其余调用每次随机，新调用写在新的前缀下，前一次的内容仍可按父级的读范围读到。
+  - 后台子 Agent 同样按调用级执行键得出实例，任务与视图随子工作记录持久化，重启后 Runner 还原同一视图。升级前已启动的子工作没有这份记录，恢复后不绑定任务，工作区工具全部被拒绝。
+  - 规划成员的名是 `planning-members` 组件的 id，实例由 `AttemptKey` 哈希得出：每次尝试一个前缀，同一尝试重放时不变。组件 id 不能含 `/`。
+  - 子 Agent 完成后，结果的 `refs` 列出它在自己前缀下写的条目引用（`kind: entry`，带版本和摘要，只含父级读得到的条目）。前台在工具结果里返回，后台在子工作完成后的状态查询里返回。父级可以把引用写进自己条目的 `refs`，不改子级的条目。孙级子 Agent 的条目也在子级前缀下，一并计入。最多 16 条，多出时只留最近写入的并带 `refs_truncated`，其余用 `workspace_list` 按前缀查；列出失败时返回 `refs_error`，委派结果不受影响。父级读不到的条目不返回，也不提示；委派失败时不返回引用，子级已写的条目仍可按前缀查到。
 
 ## 压缩
 

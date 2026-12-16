@@ -62,9 +62,12 @@ func runManager(t *testing.T, m *background.Manager) func() {
 	return stop
 }
 
+// callKey 是 Dispatcher 为 CallID "c" 派生的调用级执行键，即后台子工作 ID。
+func callKey(key string) string { return durable.ChildKey(key, "tool/c") }
+
 func spawnTool(t *testing.T, asm *Assembly, key string) *interfaces.ToolOutput {
 	t.Helper()
-	out, err := byToolName(asm)["agent_worker"].Invoke(context.Background(), &interfaces.ToolInput{ExecutionKey: key, Args: map[string]any{"task": "整理文档"}})
+	out, err := byToolName(asm)["agent_worker"].Invoke(context.Background(), &interfaces.ToolInput{CallID: "c", ExecutionKey: key, Args: map[string]any{"task": "整理文档"}})
 	require.NoError(t, err)
 	require.True(t, out.Success, "%+v", out)
 	return out
@@ -93,7 +96,7 @@ func TestBackgroundSubagentCompletesAndNotifies(t *testing.T) {
 
 	out := spawnTool(t, asm, "call-key")
 	result := out.Result.(map[string]any)
-	require.Equal(t, "call-key", result["child_id"])
+	require.Equal(t, callKey("call-key"), result["child_id"])
 	require.Eventually(t, func() bool { return len(log.all()) == 1 }, 5*time.Second, 2*time.Millisecond)
 	notice := log.all()[0]
 	require.Equal(t, background.StatusCompleted, notice.Status)
@@ -112,8 +115,15 @@ func TestBackgroundSubagentRequiresExecutionKey(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
-	_, err = byToolName(asm)["agent_worker"].Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"task": "x"}})
-	require.ErrorContains(t, err, "ExecutionKey")
+	for _, input := range []*interfaces.ToolInput{
+		{CallID: "c", Args: map[string]any{"task": "x"}},
+		{ExecutionKey: "run", Args: map[string]any{"task": "x"}},
+	} {
+		_, err = byToolName(asm)["agent_worker"].Invoke(context.Background(), input)
+		require.ErrorContains(t, err, "ExecutionKey 与 CallID", "%+v", input)
+	}
+	_, err = m.Get(context.Background(), "run")
+	require.Error(t, err, "缺 CallID 的启动不登记子工作")
 }
 
 // 后台模式不放宽权限：父 Agent 的 deny 同样约束后台子 Agent。
@@ -127,7 +137,7 @@ func TestBackgroundSubagentKeepsParentPolicy(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { require.NoError(t, asm.Close()) }()
 	runManager(t, m)
-	out, err := byToolName(asm)["agent_worker"].Invoke(context.Background(), &interfaces.ToolInput{ExecutionKey: "deny-key",
+	out, err := byToolName(asm)["agent_worker"].Invoke(context.Background(), &interfaces.ToolInput{CallID: "c", ExecutionKey: "deny-key",
 		Args: map[string]any{"task": `run_command {"command":"rm -rf x"}`}})
 	require.NoError(t, err)
 	require.True(t, out.Success)
@@ -166,5 +176,5 @@ func TestBackgroundSubagentResumesAfterRestart(t *testing.T) {
 	runManager(t, second)
 	require.Eventually(t, func() bool { return len(log.all()) == 1 }, 5*time.Second, 2*time.Millisecond)
 	require.Equal(t, "恢复后完成:整理文档", log.all()[0].Result)
-	require.Equal(t, background.KeyOf("m", "call-key"), key)
+	require.Equal(t, background.KeyOf("m", callKey("call-key")), key)
 }

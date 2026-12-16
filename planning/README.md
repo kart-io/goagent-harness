@@ -29,6 +29,8 @@ The executor receives the full frozen `GoalContext` and only selected `GoalInput
 
 `planning-members` uses `Host.PlanningMembers` and `Host.PlanningAgentFactory`; `Assembly.PlanningExecutor()` exposes the executor. `PlanningBuilderFactory` preserves the journal and leaves interrupted model resend disabled. Members inherit the parent's pre-hooks, guards, current permissions, sandbox/network ceiling and environment restrictions.
 
+In a task workspace each member writes under `agents/<component id>/<AttemptKey hash>/` and reads what the parent reads; the component id must not contain `/`.
+
 This release requires host-owned persistent native workspaces for workspace members, rejects nested subagents, and rejects `PreSubstitute` in planning members before approval or execution. Ordinary non-planning subagents keep their existing behavior. Unknown tools return an error. Give the planner an already registered authorized tool rather than relying on runtime substitution.
 
 Approvals bind the goal digest, plan revision, attempt and exact action. Permission revocation is checked before a new write. Undeclared non-idempotent writes use one physical attempt; a lost receipt requires business-key reconciliation or host attention. Model retry and external-effect retry are different contracts. A custom factory must not silently enable interrupted model resend or retry writes without a durable policy.

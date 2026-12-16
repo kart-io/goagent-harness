@@ -17,6 +17,7 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/taskspace"
 	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
@@ -109,7 +110,7 @@ func buildSubagent(ctx context.Context, a *Assembler, c *SubagentConfig) error {
 	if !ok {
 		return fmt.Errorf("preset %s 不存在", c.Preset)
 	}
-	tool := &subagentTool{name: c.ToolName, description: c.Description, timeout: c.Timeout, run: a.host.RunAgent}
+	tool := &subagentTool{name: c.ToolName, description: c.Description, timeout: c.Timeout, run: a.host.RunAgent, space: a.host.Taskspace}
 	// 后台链路中的前台子 Agent：等待要能穿到外层，所以保留日志并声明可续跑。
 	_, tool.keepJournal = a.host.Approver.(deferredApprover)
 	switch {
@@ -158,6 +159,16 @@ func buildSubagent(ctx context.Context, a *Assembler, c *SubagentConfig) error {
 			if task.Session != "" {
 				ctx = tools.WithSessionID(ctx, task.Session)
 			}
+			if task.SpaceTask != "" {
+				var read []string
+				if err := json.Unmarshal([]byte(task.SpaceRead), &read); err != nil {
+					return "", fmt.Errorf("子工作 %s 的工作区视图: %w", task.ID, err)
+				}
+				var err error
+				if ctx, err = restoreView(ctx, task.SpaceTask, read, task.SpaceWrite); err != nil {
+					return "", fmt.Errorf("子工作 %s 的工作区视图: %w", task.ID, err)
+				}
+			}
 			asm := child
 			if child.perRun {
 				perRun := options
@@ -195,6 +206,8 @@ type subagentTool struct {
 	// manager 非 nil 时工具提交后台子工作。
 	manager         *background.Manager
 	runner, agentID string
+	// space 用于在委派完成后列出子级写下的条目引用，nil 时不附引用。
+	space taskspace.Space
 }
 
 // resumableSubagentTool 是后台链路中的前台子 Agent：效果都记在调用的派生执行键下，审批等待后重新进入只会回放。
@@ -223,9 +236,16 @@ func (t *subagentTool) Invoke(ctx context.Context, input *interfaces.ToolInput) 
 	if t.manager != nil {
 		return t.spawn(ctx, input, task)
 	}
-	runCtx := ctx
+	instance := randomInstance()
+	if todoWriteKey(ctx, input) != "" {
+		instance = keyInstance(input.ExecutionKey)
+	}
+	runCtx, err := childView(ctx, t.name, instance)
+	if err != nil {
+		return nil, fmt.Errorf("子 Agent %s: %w", t.name, err)
+	}
 	if !t.keepJournal {
-		runCtx = durable.WithJournal(ctx, nil)
+		runCtx = durable.WithJournal(runCtx, nil)
 	}
 	answer, err := t.run(runCtx, t.child, task)
 	if err != nil {
@@ -234,7 +254,11 @@ func (t *subagentTool) Invoke(ctx context.Context, input *interfaces.ToolInput) 
 		}
 		return nil, fmt.Errorf("子 Agent %s: %w", t.name, err)
 	}
-	return &interfaces.ToolOutput{Success: true, Result: map[string]any{"answer": answer}}, nil
+	result := map[string]any{"answer": answer}
+	if w := taskspace.ViewFrom(runCtx).Write; taskspace.TaskFrom(runCtx) != "" && len(w) > 0 {
+		addChildRefs(ctx, t.space, w[0], result)
+	}
+	return &interfaces.ToolOutput{Success: true, Result: result}, nil
 }
 
 // childFailureRecoverable 判断子 Agent 的失败能否交给父 Agent 处理：父运行已结束、共享预算耗尽、
@@ -253,11 +277,28 @@ func (t *subagentTool) ownerOf(ctx context.Context) string {
 
 // spawn 提交后台子工作。ID 取自持久调用的 ExecutionKey：工具调用重放时找回同一 child，不会启动第二份工作。
 func (t *subagentTool) spawn(ctx context.Context, input *interfaces.ToolInput, task string) (*interfaces.ToolOutput, error) {
-	if input.ExecutionKey == "" {
-		return nil, fmt.Errorf("子 Agent %s: 后台模式需要持久运行提供的 ExecutionKey", t.name)
+	// 子工作 ID 取调用级执行键；缺 CallID 时它就是运行键，同一运行里的多次启动会撞在一起。
+	if input.ExecutionKey == "" || input.CallID == "" {
+		return nil, fmt.Errorf("子 Agent %s: 后台模式需要持久运行提供的 ExecutionKey 与 CallID", t.name)
 	}
-	record, err := t.manager.Spawn(ctx, background.Task{ID: input.ExecutionKey, Owner: t.ownerOf(ctx), Runner: t.runner, Input: task,
-		Mode: background.ModeBackground, Session: tools.SessionIDFrom(ctx)})
+	spec := background.Task{ID: input.ExecutionKey, Owner: t.ownerOf(ctx), Runner: t.runner, Input: task,
+		Mode: background.ModeBackground, Session: tools.SessionIDFrom(ctx)}
+	if spec.SpaceTask = taskspace.TaskFrom(ctx); spec.SpaceTask != "" {
+		child, err := childView(ctx, t.name, keyInstance(input.ExecutionKey))
+		if err != nil {
+			return nil, fmt.Errorf("子 Agent %s: %w", t.name, err)
+		}
+		v := taskspace.ViewFrom(child)
+		read, err := json.Marshal(v.Read)
+		if err != nil {
+			return nil, err
+		}
+		spec.SpaceRead = string(read)
+		if len(v.Write) > 0 {
+			spec.SpaceWrite = v.Write[0]
+		}
+	}
+	record, err := t.manager.Spawn(ctx, spec)
 	if err != nil {
 		return nil, fmt.Errorf("子 Agent %s: %w", t.name, err)
 	}
@@ -307,6 +348,10 @@ func (t *subagentStatusTool) Invoke(ctx context.Context, input *interfaces.ToolI
 	}
 	if record.FailureKind != "" {
 		result["failure_kind"] = record.FailureKind
+	}
+	// 子工作结束后它的前缀没有其他写者，查询时列出的就是完成时的条目。
+	if record.Status == background.StatusCompleted && record.SpaceTask != "" && record.SpaceTask == taskspace.TaskFrom(ctx) {
+		addChildRefs(ctx, t.tool.space, record.SpaceWrite, result)
 	}
 	return &interfaces.ToolOutput{Success: true, Result: result}, nil
 }

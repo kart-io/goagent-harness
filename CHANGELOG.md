@@ -4,6 +4,8 @@
 
 - **破坏性**：新增 `taskspace` 组件与 `Host.Taskspace`，接入 GoAgent 的任务级工作区（`core/taskspace`），提供 `workspace_list`、`workspace_read`、`workspace_write` 与 `todo_write`。`todo_write` 从 `tools/coding` 移到该组件：删除 `coding.Workspace.Todos`、`coding.Todo`、`coding.ToolTodoWrite`，`coding.DefaultPolicy` 与 `base: coding` 不再放行 `todo_write`；宿主改用 `preset.Todos(ctx, space)`、`preset.Todo` 与 `preset.ToolTodoWrite`。待办清单写入工作区的 `plan/todos` 并落盘，重启后仍在；没有装配 `taskspace` 组件时不再有 `todo_write`。运行前须用 `taskspace.WithTask` 绑定任务，否则工作区工具全部被拒绝。
   - `compaction` 附注改为任务工作区概况：当前待办、获批计划的开头与最近 30 个条目的索引；停滞提示不再建议更新待办，有 `taskspace` 组件且运行绑定了任务时改为提示用 `workspace_write` 记 note。组件版本升到 4，**升级前须跑完或放弃全部在途持久运行**。
+  - 子 Agent 与规划成员在任务工作区中写在父级前缀下的 `agents/<名>/<实例>/`，读范围同父级；后台子 Agent 的视图随子工作记录持久化（`background.Task` 新增 `SpaceTask`、`SpaceRead`、`SpaceWrite`）。子 Agent 完成后结果附带它写下的条目引用（`refs`，后台在状态查询中返回）。升级前已启动的后台子工作恢复后不绑定任务。`planning-members` 组件 id 含 `/` 时 Build 失败。
+  - **破坏性**：后台子 Agent 缺 `CallID` 时调用被拒绝。此前子工作 ID 取运行级执行键，同一运行里的第二次启动会撞上第一次的记录。
   - `plan-mode` 组件版本升到 2，**升级前须跑完或放弃全部在途持久运行**：`exit_plan_mode` 获批后由宿主把计划写入 `plan/approved`（模型不能写）；计划超过 64 KiB 时在审批前作为参数错误退回模型；持久运行中断后按写入键核对，不重复写。计划模式默认放行的工具加入 `workspace_list`、`workspace_read`、`workspace_write`。
 - **破坏性**：`compaction` 组件改为装配 GoAgent 的 `contextpolicy.Compaction`，`Assembly` 新增 `Compaction` 字段，`Configure` 把它写入 `Spec.Compaction`（宿主已设置时被覆盖），由 builder 挂压缩钩子。harness 自己的压缩实现删除。YAML 配置不变，行为变化如下：
   - 超出上下文后的恢复压缩只在非持久运行、且尚未向调用方输出内容时进行，其余情形直接返回原错误。持久运行只靠每步请求前的压缩，`maxTokens` 须比模型上下文窗口留足余量。
