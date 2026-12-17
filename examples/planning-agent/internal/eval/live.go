@@ -128,7 +128,6 @@ func (t liveTrial) ask(ctx context.Context, role, prompt string, input any) (ans
 	if err != nil {
 		return "", err
 	}
-	defer func() { err = errors.Join(err, a.Shutdown(context.WithoutCancel(ctx))) }()
 	out, err := liveRunnable(a).Invoke(ctx, string(data))
 	if err != nil {
 		return "", err
