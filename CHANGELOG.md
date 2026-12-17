@@ -2,6 +2,21 @@
 
 ## 未发布
 
+- **破坏性**：新增 `taskspace` 组件与 `Host.Taskspace`，接入 GoAgent 的任务级工作区（`core/taskspace`），提供 `workspace_list`、`workspace_read`、`workspace_write` 与 `todo_write`。`todo_write` 从 `tools/coding` 移到该组件：删除 `coding.Workspace.Todos`、`coding.Todo`、`coding.ToolTodoWrite`，`coding.DefaultPolicy` 与 `base: coding` 不再放行 `todo_write`；宿主改用 `preset.Todos(ctx, space)`、`preset.Todo` 与 `preset.ToolTodoWrite`。待办清单写入工作区的 `plan/todos` 并落盘，重启后仍在；没有装配 `taskspace` 组件时不再有 `todo_write`。运行前须用 `taskspace.WithTask` 绑定任务，否则工作区工具全部被拒绝。
+  - `compaction` 附注改为任务工作区概况：当前待办、获批计划的开头与最近 30 个条目的索引；停滞提示不再建议更新待办，有 `taskspace` 组件且运行绑定了任务时改为提示用 `workspace_write` 记 note。组件版本升到 4，**升级前须跑完或放弃全部在途持久运行**。
+  - 子 Agent 与规划成员在任务工作区中写在父级前缀下的 `agents/<名>/<实例>/`，读范围同父级；后台子 Agent 的视图随子工作记录持久化（`background.Task` 新增 `SpaceTask`、`SpaceRead`、`SpaceWrite`）。子 Agent 完成后结果附带它写下的条目引用（`refs`，后台在状态查询中返回）。升级前已启动的后台子工作恢复后不绑定任务。`planning-members` 组件 id 含 `/` 时 Build 失败。
+  - **破坏性**：后台子 Agent 缺 `CallID` 时调用被拒绝。此前子工作 ID 取运行级执行键，同一运行里的第二次启动会撞上第一次的记录。
+  - `plan-mode` 组件版本升到 2，**升级前须跑完或放弃全部在途持久运行**：`exit_plan_mode` 获批后由宿主把计划写入 `plan/approved`（模型不能写）；计划超过 64 KiB 时在审批前作为参数错误退回模型；持久运行中断后按写入键核对，不重复写。计划模式默认放行的工具加入 `workspace_list`、`workspace_read`、`workspace_write`。
+- **破坏性**：`compaction` 组件改为装配 GoAgent 的 `contextpolicy.Compaction`，`Assembly` 新增 `Compaction` 字段，`Configure` 把它写入 `Spec.Compaction`（宿主已设置时被覆盖），由 builder 挂压缩钩子。harness 自己的压缩实现删除。YAML 配置不变，行为变化如下：
+  - 超出上下文后的恢复压缩只在非持久运行、且尚未向调用方输出内容时进行，其余情形直接返回原错误。持久运行只靠每步请求前的压缩，`maxTokens` 须比模型上下文窗口留足余量。
+  - 摘要失败的说明只写错误类别，不再带供应方原文；可重试的错误多请求一次摘要；任何预算停止都中止运行，不再退化为省略说明。失败说明会列出被压缩部分的工具错误（最多 20 条，每条截到 200 字符）。
+  - 目标锚点（`contextpolicy.AnchorMessage`）不再被压掉。
+  - 摘要格式：待办与停滞提示改放在 `[附注]` 标记之后，依赖摘要原文格式的外部解析需调整。已落盘会话里的旧格式摘要，升级后第一次压缩会把其中的待办与停滞提示当作摘要正文交给摘要模型，之后恢复正常。
+  - 压缩钩子由 `<作用域>/compact/pre-step` 改为 builder 内置的 `compaction`，排在所有 PreStep 钩子之后；恢复钩子排在 `RetryTransient` 之后，超长错误（含 413）不被它重试。prompt-submit、计划模式恢复与 loop-detect 看到的是未压缩的对话。
+  - 估算计入图片，带图的对话会更早触发压缩。
+  - 摘要提示词改用 GoAgent 的默认提示词，harness 的补充要求接在其后。
+  - 计划的保留形式：不再生成 `[已获批的计划]` 用户消息，改为保留被压缩部分里最近一次成功的计划模式切换（`enter_plan_mode` 或获批的 `exit_plan_mode`）的调用与结果；切换所在的 assistant 消息还有其他调用或过长时，只保留这次调用与推理，正文与提供方状态丢弃，计划与推理过长时截断，占用的预算从用户原话中扣除。此前压缩吞掉 `exit_plan_mode` 的结果后，新进程会回到初始的计划模式。已落盘会话里的旧计划消息按普通用户消息处理。
+  - 组件版本升到 3。**升级前须跑完或放弃全部在途持久运行**：PreStep 钩子列表变化导致恢复时报意图不符，装配清单摘要变化使 `PinManifest` 返回 `ErrManifestChanged`（父 Agent 的清单含子 Agent 摘要，同样受影响）。
 - **行为变化**：后台子 Agent 的状态查询工具（`agent_<id>_status`）声明 `ReadOnly`。运行被其他工具的不可信输出污点后，调用它不再需要审批；权限规则照常生效。宿主不要把 `tools/middleware` 的结果缓存套在它上面，否则会一直返回第一次查到的状态。
 - **破坏性**：依赖升级到 GoAgent `v0.75.0`。`coding.NewWorkspace` 的默认本地执行器不再把宿主的全部环境变量交给命令，只继承 `PATH`、`LANG`、`LC_ALL`、`TZ`、`TMPDIR`；依赖 `HOME`（Go 构建缓存、`~/.gitconfig`）或 git 身份变量的命令，宿主须用 `coding.WithExecutor(env.LocalExecutor{Root: root, Env: ...})` 声明。经 `preset` 装配的工作区走 `sandbox.Executor`，仍只继承 `PATH`、`LANG`、`LC_ALL`、`TZ` 与 `envAllowlist`（不含 `TMPDIR`），不受影响。`integration/postgres` 同步升级。
 - 修复：后台子 Agent 的状态查询工具（`agent_<id>_status`）的调用被取消、超时或进程崩溃打断后，durable 恢复时返回 `durable.ErrOperationAttention`。查询没有副作用，现在恢复后重新查询，连续三次被打断才停下。

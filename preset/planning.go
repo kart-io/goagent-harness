@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent/builder"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/taskspace"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -56,6 +57,7 @@ func PlanningBuilderFactory(client llm.Client, maxIterations int) PlanningAgentF
 
 type planningChild struct {
 	member planning.Member
+	rowID  string
 	target *Resolved
 	host   Host
 	opts   buildOptions
@@ -120,6 +122,11 @@ func buildPlanningMembers(ctx context.Context, a *Assembler, c *PlanningMembersC
 	if a.host.PlanningAgentFactory == nil {
 		return errors.New("规划成员需要 Host.PlanningAgentFactory")
 	}
+	slot := a.cur
+	rowID := a.preset.Rows[slot].ID
+	if _, err := taskspace.ChildPrefix("", rowID, "x"); err != nil {
+		return fmt.Errorf("规划成员行 %q 不能作为工作区前缀段: %w", rowID, err)
+	}
 	cfg, err := planning.NormalizeConfig(planning.Config{Version: "1", Members: a.host.PlanningMembers})
 	if err != nil {
 		return err
@@ -131,7 +138,6 @@ func buildPlanningMembers(ctx context.Context, a *Assembler, c *PlanningMembersC
 	for _, m := range cfg.Members {
 		directory[m.ID] = m
 	}
-	slot := a.cur
 	e := &planningExecutor{directory: cfg.Members, children: map[string]planningChild{}}
 	a.AfterPublish(func(parent *tools.Pipeline) error {
 		for _, item := range c.Members {
@@ -157,8 +163,8 @@ func buildPlanningMembers(ctx context.Context, a *Assembler, c *PlanningMembersC
 					}
 				}
 			}
-			host, opts := a.childSettings(parent, target, a.preset.Rows[slot].ID+"/"+item.ID, item.ToolFilter, false)
-			child := planningChild{member: m, target: target, host: host, opts: opts}
+			host, opts := a.childSettings(parent, target, rowID+"/"+item.ID, item.ToolFilter, false)
+			child := planningChild{member: m, rowID: rowID, target: target, host: host, opts: opts}
 			template, err := child.build(ctx, planning.Assignment{})
 			if err != nil {
 				return err
@@ -285,6 +291,10 @@ func (e *planningExecutor) Execute(ctx context.Context, a planning.Assignment) (
 	}
 	d, err := tools.NewDispatcher(reg, tools.DispatchConfig{})
 	if err != nil {
+		return result, err
+	}
+	// 每次尝试一个独立前缀：只读成员同一批次可领到多个任务，按成员分前缀会互相覆盖。
+	if ctx, err = childView(ctx, c.rowID, keyInstance(a.AttemptKey)); err != nil {
 		return result, err
 	}
 	response, err := d.Invoke(durable.WithExecutionKey(ctx, a.AttemptKey), tools.ToolRequest{Name: "execute", Input: &interfaces.ToolInput{CallID: "execute", Args: map[string]any{"assignment": string(data)}}})

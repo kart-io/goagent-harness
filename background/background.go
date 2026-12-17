@@ -73,6 +73,11 @@ type Task struct {
 	Mode   Mode   `json:"mode"`
 	// Session 是发起时的会话 ID，由 Runner 还原：重启后没有父调用的 ctx。
 	Session string `json:"session,omitempty"`
+	// SpaceTask、SpaceRead、SpaceWrite 是子工作的任务工作区身份与视图，由 Runner 还原。
+	// SpaceRead 是读前缀列表的 JSON（Task 须可比较），SpaceWrite 为空表示只读。
+	SpaceTask  string `json:"space_task,omitempty"`
+	SpaceRead  string `json:"space_read,omitempty"`
+	SpaceWrite string `json:"space_write,omitempty"`
 	// SurviveHandoff 的工作（如供人查看的服务）在交接后继续，不占槽位、不受等待上限影响，完成时不唤醒所有者。
 	SurviveHandoff bool `json:"survive_handoff,omitempty"`
 }

@@ -29,6 +29,8 @@ Executor取得完整冻结 `GoalContext`，以及明确选中的 `GoalInputs` �
 
 `planning-members` 使用 `Host.PlanningMembers`、`Host.PlanningAgentFactory`，由 `Assembly.PlanningExecutor()` 暴露执行器。`PlanningBuilderFactory` 保留journal，默认不重发中断模型请求。成员继承父级pre-hook、guard、当前权限、沙箱/网络上限及环境约束。
 
+任务工作区中，每个成员写在 `agents/<组件 id>/<AttemptKey 哈希>/` 下，读范围同父级；组件 id 不能含 `/`。
+
 本轮要求工作区成员使用宿主持久native目录，拒绝嵌套subagent，并在审批或执行前拒绝规划成员的 `PreSubstitute`。普通非planning subagent保持原有行为；未知工具直接报错。需要的工具应预先注册并授权，不能依赖运行时替换。
 
 审批绑定目标摘要、计划修订、attempt与精确动作。新写入前再次检查撤权。未声明幂等性的写操作只有一次物理尝试，回执丢失后须按业务键核对或转宿主attention。模型重试与外部效果重试是不同契约；自定义Factory不能悄悄开启中断重发，或在无持久策略时重试写入。

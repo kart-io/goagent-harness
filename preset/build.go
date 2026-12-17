@@ -18,8 +18,10 @@ import (
 	"github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent-harness/sandbox"
 	"github.com/kart-io/goagent-harness/tools/coding"
+	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/durable"
+	"github.com/kart-io/goagent/core/taskspace"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
@@ -60,6 +62,9 @@ type Host struct {
 	Background *background.Manager
 	// CompactionModel 生成对话摘要，compaction 组件需要它。
 	CompactionModel llm.Client
+	// Taskspace 是任务级工作区，taskspace 组件需要它。宿主用 taskspace.New 创建并拥有其 Store，
+	// 运行前用 taskspace.WithTask 在 ctx 上绑定工作区任务。
+	Taskspace taskspace.Space
 }
 
 // buildOptions 是作为子 Agent 装配时的约束。
@@ -128,6 +133,8 @@ type Assembler struct {
 	workspace     *coding.Workspace
 	workspaceInfo WorkspaceInfo
 	controller    *permissions.Controller
+	compaction    *contextpolicy.Compaction
+	taskspace     taskspace.Space
 
 	opts         buildOptions
 	afterPublish []func(*tools.Pipeline) error
@@ -252,7 +259,9 @@ type Assembly struct {
 	Workspace *coding.Workspace
 	// Permissions exposes host-only session switching; never register it as a model tool.
 	Permissions *permissions.Controller
-	Manifest    Manifest
+	// Compaction 在没有 compaction 组件时为 nil，由 Configure 写入 Spec.Compaction。
+	Compaction *contextpolicy.Compaction
+	Manifest   Manifest
 	// perRun 表示这是模板，不能直接运行，见 buildOptions.template。
 	perRun bool
 
@@ -510,6 +519,7 @@ func (a *Assembler) publish(cfgs []any) (*Assembly, error) {
 		Pipeline:     pipeline,
 		Workspace:    a.workspace,
 		Permissions:  a.controller,
+		Compaction:   a.compaction,
 		perRun:       a.perRun,
 		closers:      a.closers,
 	}
