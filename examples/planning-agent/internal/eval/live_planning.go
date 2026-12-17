@@ -21,7 +21,7 @@ func (t liveTrial) role(role, prompt string) p.AgentConfig {
 			return owned, err
 		}
 		owned.Runnable = liveRunnable(a)
-		owned.Close = a.Shutdown
+		owned.Close = func(context.Context) error { return nil }
 		return owned, nil
 	}}
 }
