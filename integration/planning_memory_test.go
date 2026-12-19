@@ -55,7 +55,8 @@ func (s hiddenRecall) Load(ctx context.Context, id string) (*durable.Snapshot, e
 	return s.Store.Load(ctx, id)
 }
 
-func TestMemoryV4PreservesLegacyPlainPlanningReplay(t *testing.T) {
+// 旧记忆状态升级到 v4 后可继续用；不带 session/schema 的旧会话日志在调用记忆和模型之前就被拒绝。
+func TestMemoryV4UpgradesLegacyStateAndRejectsLegacySessionLog(t *testing.T) {
 	ctx := memory.WithNamespace(t.Context(), "t1", "alice")
 	for _, version := range []string{"2", "3"} {
 		t.Run("v"+version, func(t *testing.T) {
@@ -106,13 +107,8 @@ func TestMemoryV4PreservesLegacyPlainPlanningReplay(t *testing.T) {
 					require.NoError(t, err)
 					journal := session.DurableStore(log, "s")
 					client := mocks.NewScriptedClient(mocks.TextReply("恢复", "好"))
-					require.NoError(t, run(log, journal, client, 1))
-					if which == "completed" {
-						require.Empty(t, client.Requests())
-					} else {
-						require.Len(t, client.Requests(), 1)
-						require.Equal(t, []llm.Message{llm.UserMessage("推荐一杯咖啡")}, client.Requests()[0].Messages)
-					}
+					require.ErrorIs(t, run(log, journal, client, 1), session.ErrSessionSchema)
+					require.Empty(t, client.Requests())
 					for _, id := range []string{"memory/recall", "memory/use/0"} {
 						_, err = journal.Load(ctx, op(id))
 						require.ErrorIs(t, err, os.ErrNotExist)
