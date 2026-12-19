@@ -267,7 +267,7 @@ func TestAnnotateTaskspace(t *testing.T) {
 	write(ctx, taskspace.Put{Class: taskspace.ClassPlan, Key: taskspace.KeyApproved, Body: strings.Repeat("计", 400), System: true})
 	write(ctx, taskspace.Put{Class: taskspace.ClassNote, Key: "findings", Body: "正文不进附注"})
 
-	stalled := compactable(llm.UserMessage(contextpolicy.SummaryPrefix+"旧"), planCall("1", "read_file", `{}`))
+	stalled := compactable(contextpolicy.SummaryMessage("旧"), planCall("1", "read_file", `{}`))
 	thrash := fmt.Sprintf(thrashNote, 2)
 	index := "工作区条目（正文用 workspace_read 读取）：\n- plan/todos v1\n- plan/approved v1\n- note/findings v1"
 	own := "当前待办：\n- [completed] 定位 bug\n- [pending] 补测试\n\n获批计划（plan/approved v1）：\n" + strings.Repeat("计", 333) + truncatedMark

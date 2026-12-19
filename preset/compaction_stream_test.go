@@ -38,7 +38,7 @@ func TestCompactionCollectsSummaryStream(t *testing.T) {
 		return ch, nil
 	})
 	out := recoverOK(t, newCompaction(t, model), streamHistory)
-	require.Equal(t, []llm.Message{llm.UserMessage(contextpolicy.SummaryPrefix + "summary"), streamHistory[0], streamHistory[2]}, out)
+	require.Equal(t, []llm.Message{contextpolicy.SummaryMessage("summary"), streamHistory[0], streamHistory[2]}, out)
 	require.ErrorIs(t, streamCtx.Err(), context.Canceled, "the summary stream is released after completion")
 }
 

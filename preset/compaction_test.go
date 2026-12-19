@@ -12,6 +12,7 @@ import (
 	"github.com/kart-io/goagent/builder/contextpolicy"
 	"github.com/kart-io/goagent/constants"
 	"github.com/kart-io/goagent/core/budget"
+	"github.com/kart-io/goagent/core/state"
 	"github.com/kart-io/goagent/interfaces"
 	"github.com/kart-io/goagent/llm"
 	"github.com/stretchr/testify/require"
@@ -80,7 +81,7 @@ func TestCompactionKeepsUserMessages(t *testing.T) {
 	big := strings.Repeat("中", 40)
 	msgs := compactable(
 		llm.UserMessage("任务：修复 Sum"),
-		llm.UserMessage(contextpolicy.SummaryPrefix+"更早的摘要"),
+		contextpolicy.SummaryMessage("更早的摘要"),
 		llm.UserMessage(big),
 		llm.Message{Role: "assistant", Content: "好"},
 		llm.UserMessage(loopMarkerPrefix+"abc] 别重复"),
@@ -212,7 +213,7 @@ func TestCompactionFallsBackOnSummaryFailure(t *testing.T) {
 	require.Equal(t, llm.UserMessage("任务"), out[2])
 
 	// 区间里的旧摘要不因摘要失败丢失，附注不带进去。
-	withSummary := compactable(llm.UserMessage(contextpolicy.SummaryPrefix+"已定位 bug\n\n[附注]\n当前待办：\n- [pending] 过时"), llm.UserMessage("任务"))
+	withSummary := compactable(contextpolicy.SummaryMessage("已定位 bug\n\n[附注]\n当前待办：\n- [pending] 过时"), llm.UserMessage("任务"))
 	out = recoverOK(t, cp, withSummary)
 	require.Contains(t, out[1].Content, "更早的摘要：\n已定位 bug")
 	require.NotContains(t, out[1].Content, "过时")
@@ -246,7 +247,7 @@ func TestCompactionSkipsSummaryOnlySpan(t *testing.T) {
 	model := &chatModel{}
 	cp := newCompaction(t, model)
 	msgs := []llm.Message{
-		llm.SystemMessage("sys"), llm.UserMessage(contextpolicy.SummaryPrefix + strings.Repeat("长", 80)), llm.UserMessage("任务"), llm.UserMessage("新输入"),
+		llm.SystemMessage("sys"), contextpolicy.SummaryMessage(strings.Repeat("长", 80)), llm.UserMessage("任务"), llm.UserMessage("新输入"),
 	}
 	out, changed, err := cp.Recover(context.Background(), msgs)
 	require.NoError(t, err)
@@ -263,33 +264,23 @@ func TestCompactionSkipsSummaryOnlySpan(t *testing.T) {
 func TestCompactionNotesReadOnlyThrash(t *testing.T) {
 	model := &chatModel{}
 	cp := newCompaction(t, model)
-	reads := func(prev string) []llm.Message {
-		return compactable(llm.UserMessage(prev), llm.UserMessage("任务"),
+	reads := func(prev llm.Message) []llm.Message {
+		return compactable(prev, llm.UserMessage("任务"),
 			llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{toolCall("g", coding.ToolGlob, `{}`), toolCall("r2", coding.ToolRunCommand, `{}`)}},
 			llm.Message{Role: "tool", ToolCallID: "g", Content: "a.go"}, llm.Message{Role: "tool", ToolCallID: "r2", Content: "FAIL"})
 	}
-	out := recoverOK(t, cp, reads(contextpolicy.SummaryPrefix+"旧"))
+	out := recoverOK(t, cp, reads(contextpolicy.SummaryMessage("旧")))
 	require.Equal(t, contextpolicy.SummaryPrefix+"摘要\n\n[附注]\n"+strings.ReplaceAll(thrashNote, "%d", "2"), out[1].Content)
 
-	out = recoverOK(t, cp, reads(out[1].Content))
+	out = recoverOK(t, cp, reads(out[1]))
 	require.Contains(t, out[1].Content, "连续 3 次压缩之间没有修改文件或提交")
 	require.NotContains(t, model.rendered(1), "注意：上下文空间有限", "the note is not fed back to the summarizer")
 
-	edited := compactable(llm.UserMessage(out[1].Content), llm.UserMessage("任务"),
+	edited := compactable(out[1], llm.UserMessage("任务"),
 		llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{toolCall("e", coding.ToolEditFile, `{}`)}},
 		llm.Message{Role: "tool", ToolCallID: "e", Content: "ok"})
 	out = recoverOK(t, cp, edited)
 	require.Equal(t, contextpolicy.SummaryPrefix+"摘要", out[1].Content, "progress resets the streak")
-}
-
-// 升级前落盘的摘要没有附注标记，第一次压缩把其中的待办当正文交给摘要模型；新摘要是新格式，之后不再出现。
-func TestCompactionLegacySummaryFormat(t *testing.T) {
-	model := &chatModel{}
-	cp := newCompaction(t, model)
-	out := recoverOK(t, cp, compactable(llm.UserMessage(contextpolicy.SummaryPrefix+"已定位 bug\n\n当前待办：\n- [pending] 过时"), llm.UserMessage("任务")))
-	require.Contains(t, model.rendered(0), "过时")
-	recoverOK(t, cp, compactable(out[1:3]...))
-	require.NotContains(t, model.rendered(1), "过时")
 }
 
 // 摘要正文里出现字面量附注标记时，下一次压缩只把标记之前的正文交给摘要模型（已知风险，固定行为）。
@@ -306,7 +297,8 @@ func TestCompactionSummaryWithAnnotationMark(t *testing.T) {
 
 // 目标锚点不进入被压缩的区间，原样保留在摘要之后。
 func TestCompactionKeepsGoalAnchor(t *testing.T) {
-	anchor := llm.UserMessage(contextpolicy.AnchorPrefix + "目标（g1）：修复 Sum")
+	anchor, err := contextpolicy.AnchorMessage(state.GoalAnchor{GoalID: "g1", Objective: "修复 Sum"})
+	require.NoError(t, err)
 	out := recoverOK(t, newCompaction(t, &chatModel{}), compactable(anchor, llm.UserMessage("任务")))
 	require.Equal(t, anchor, out[2])
 	require.Equal(t, llm.UserMessage("任务"), out[3])
@@ -368,7 +360,7 @@ func TestCompactionTruncatesPlanOnRuneBoundary(t *testing.T) {
 
 func TestCompactionStallIgnoresKeptSwitch(t *testing.T) {
 	span := []llm.Message{
-		llm.UserMessage(contextpolicy.SummaryPrefix + "旧"), llm.UserMessage("任务"),
+		contextpolicy.SummaryMessage("旧"), llm.UserMessage("任务"),
 		planCall("p", ToolExitPlanMode, `{"plan":"计划"}`), planResultMsg("p", planExited),
 		llm.AssistantMessage("好的"), llm.UserMessage("继续"),
 	}
