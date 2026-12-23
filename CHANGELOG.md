@@ -2,6 +2,11 @@
 
 ## 未发布
 
+- **破坏性**：依赖升级到 GoAgent `v0.80.0`，迁移映射见 GoAgent 的变更记录。对 harness 宿主的影响：
+  - `effects.Queue.Run` 与 `background.Manager.Run` 在运行锁丢失时停止并返回含 `durable.ErrLeaseLost` 的错误；宿主自行实现的 `durable.Store` 须按新的 `Lock` 签名实现。记录锁在读取状态时丢失也按同样方式停止；`Queue.Run` 因内部错误收尾时，被打断的执行留在 `running` 由下次启动判定，不再记为失败重试。
+  - 带工具且不限轮数（`BuilderRunner`、`PlanningBuilderFactory` 传 0）现在返回 `KindInvalidConfig`，须设置正数轮数。
+  - `Dispatcher` 不再采信工具自报的只读与可并发。preset 装配的编码、技能、溢出读取、任务工作区与子 Agent 状态查询工具由 harness 确认，宿主在 `Host.Dispatch.MetadataOverrides` 里的同名登记优先。MCP 工具、宿主追加的工具，以及直接把 `tools/coding` 装进自己的 `Dispatcher` 或 `builder.Spec.Tools` 的宿主，须自行登记覆盖。
+
 - **破坏性**：依赖升级到 GoAgent `v0.79.1`，`integration/postgres` 同步升级（contrib `durable/pgstore` 升到 `v0.13.0`）。含轮次但不含 `session/schema` 事件的旧会话日志在打开时被拒绝（`session.ErrSessionSchema`），不再续跑或重放，**升级前须跑完或放弃全部在途会话**。摘要与目标锚点按消息 `Kind` 识别，宿主自行构造时改用 `contextpolicy.SummaryMessage`、`contextpolicy.AnchorMessage`。`Kind` 不随 `llm.Message` 的 JSON 序列化，只随会话日志保存，宿主自行序列化历史再传回时摘要与锚点会变成普通用户消息；正文以摘要或锚点前缀开头的用户消息按普通用户原话处理。
 
 - **破坏性**：新增 `taskspace` 组件与 `Host.Taskspace`，接入 GoAgent 的任务级工作区（`core/taskspace`），提供 `workspace_list`、`workspace_read`、`workspace_write` 与 `todo_write`。`todo_write` 从 `tools/coding` 移到该组件：删除 `coding.Workspace.Todos`、`coding.Todo`、`coding.ToolTodoWrite`，`coding.DefaultPolicy` 与 `base: coding` 不再放行 `todo_write`；宿主改用 `preset.Todos(ctx, space)`、`preset.Todo` 与 `preset.ToolTodoWrite`。待办清单写入工作区的 `plan/todos` 并落盘，重启后仍在；没有装配 `taskspace` 组件时不再有 `todo_write`。运行前须用 `taskspace.WithTask` 绑定任务，否则工作区工具全部被拒绝。

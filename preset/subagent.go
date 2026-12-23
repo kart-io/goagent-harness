@@ -116,7 +116,8 @@ func buildSubagent(ctx context.Context, a *Assembler, c *SubagentConfig) error {
 	switch {
 	case isBackground:
 		tool.keepJournal = false
-		a.AddTools(tool, &subagentStatusTool{name: c.ToolName + "_status", tool: tool})
+		a.AddTools(tool)
+		a.addOwnTools(&subagentStatusTool{name: c.ToolName + "_status", tool: tool})
 	case tool.keepJournal:
 		a.AddTools(resumableSubagentTool{tool})
 	default:

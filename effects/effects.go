@@ -189,11 +189,11 @@ func (q *Queue) docWrite(state *queueState) (durable.Write, error) {
 
 // update 在队列锁内修改状态并与 extra 一起提交。
 func (q *Queue) update(ctx context.Context, extra []durable.Write, change func(*queueState) error) (err error) {
-	unlock, err := q.cfg.Store.Lock(ctx, q.docID)
+	ctx, unlock, err := q.cfg.Store.Lock(ctx, q.docID)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, unlock()) }()
+	defer func() { err = errors.Join(durable.JoinLeaseLost(ctx, err), unlock()) }()
 	state, err := q.load(ctx)
 	if err != nil {
 		return err
@@ -350,13 +350,19 @@ func (q *Queue) trim(state *queueState) {
 // Run 执行待办直到 ctx 取消，返回前等待进行中的执行结束；未结束的待办保留到下次启动。
 // 取消时返回 nil。失去运行锁（durable.ErrLeaseLost）时停止并返回错误，不再继续执行。
 func (q *Queue) Run(ctx context.Context) (err error) {
-	unlock, err := q.cfg.Store.Lock(ctx, q.runnerID)
+	lockCtx, unlock, err := q.cfg.Store.Lock(ctx, q.runnerID)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
+	// 失锁引发的取消不能被当成正常退出。
+	defer func() {
+		if cause := context.Cause(lockCtx); errors.Is(cause, durable.ErrLeaseLost) && !errors.Is(err, cause) {
+			err = errors.Join(err, cause)
+		}
+	}()
 
-	runCtx, cancel := context.WithCancel(ctx)
+	runCtx, cancel := context.WithCancel(lockCtx)
 	defer cancel()
 	type finished struct {
 		seq uint64
@@ -369,7 +375,7 @@ func (q *Queue) Run(ctx context.Context) (err error) {
 		cancel()
 		for ; inflight > 0; inflight-- {
 			done := <-results
-			err = errors.Join(err, ignoreCanceled(q.settle(ctx, done.seq, done.err)))
+			err = errors.Join(err, ignoreCanceled(q.settle(runCtx, done.seq, done.err)))
 		}
 	}()
 
@@ -389,11 +395,11 @@ func (q *Queue) Run(ctx context.Context) (err error) {
 		}
 		timer.Reset(wait)
 		select {
-		case <-ctx.Done():
+		case <-lockCtx.Done():
 			return nil
 		case done := <-results:
 			inflight--
-			if err := q.settle(ctx, done.seq, done.err); err != nil {
+			if err := q.settle(runCtx, done.seq, done.err); err != nil {
 				return ignoreCanceled(err)
 			}
 		case <-q.wake:
@@ -403,7 +409,8 @@ func (q *Queue) Run(ctx context.Context) (err error) {
 }
 
 func ignoreCanceled(err error) error {
-	if errors.Is(err, context.Canceled) {
+	// 失锁取消同时带有 context.Canceled，必须上报。
+	if errors.Is(err, context.Canceled) && !errors.Is(err, durable.ErrLeaseLost) {
 		return nil
 	}
 	return err
@@ -572,7 +579,7 @@ func (q *Queue) execute(ctx context.Context, record Record) (err error) {
 	return q.cfg.Kinds[record.Kind].Run(ctx, record.Effect)
 }
 
-// settle 写入执行结果。Run 的 ctx 已取消时，被中断的执行留在 running，由下次启动判定。
+// settle 写入执行结果。运行已取消（含失锁和内部错误收尾）时，被中断的执行留在 running，由下次启动判定。
 func (q *Queue) settle(ctx context.Context, seq uint64, runErr error) error {
 	if ctx.Err() != nil && runErr != nil {
 		var drop *DropError

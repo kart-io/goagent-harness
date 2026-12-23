@@ -42,6 +42,8 @@ func (m *scriptModel) CompleteToolsStream(_ context.Context, req *llm.Completion
 	return m.stream(answer), nil
 }
 
+var lookupReadOnly = map[string]tools.MetadataOverride{"lookup": {Danger: interfaces.DangerLow, ReadOnly: true}}
+
 // 端到端：通知进入运行中 Agent 的收件箱并唤醒它继续一轮。
 func TestNotifyHandleWakesRunningAgent(t *testing.T) {
 	model := &scriptModel{answers: []string{"先等结果", "收到结果"}}
@@ -59,7 +61,7 @@ func TestNotifyHandleWakesRunningAgent(t *testing.T) {
 	entered := make(chan struct{})
 	var once sync.Once
 	agent, err := builder.Build(context.Background(), builder.Spec{
-		Client: model, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 4},
+		Client: model, Tools: []interfaces.Tool{tool}, ToolOverrides: lookupReadOnly, Loop: builder.LoopConfig{MaxIterations: 4},
 		Hooks: builder.HooksConfig{RequestHooks: []builder.HookRule[builder.RequestHook]{{Spec: tools.HookSpec{Name: "test/hold"}, Hook: func(context.Context, *builder.ModelRequest) error {
 			once.Do(func() {
 				close(entered)
@@ -95,7 +97,7 @@ func TestNotifyHandleWhenAgentIsIdle(t *testing.T) {
 	tool := tools.NewBaseTool("lookup", "test", `{"type":"object"}`, func(context.Context, *interfaces.ToolInput) (*interfaces.ToolOutput, error) {
 		return &interfaces.ToolOutput{Success: true}, nil
 	})
-	agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 2}})
+	agent, err := builder.Build(context.Background(), builder.Spec{Client: model, Tools: []interfaces.Tool{tool}, ToolOverrides: lookupReadOnly, Loop: builder.LoopConfig{MaxIterations: 2}})
 	require.NoError(t, err)
 	h := agent.Start(context.Background(), "任务")
 	_, err = h.Wait(context.Background())
@@ -122,7 +124,7 @@ func TestNotifyHandleDeliversEachGenerationOnce(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	agent, err := builder.Build(context.Background(), builder.Spec{
-		Client: model, Tools: []interfaces.Tool{tool}, Loop: builder.LoopConfig{MaxIterations: 4},
+		Client: model, Tools: []interfaces.Tool{tool}, ToolOverrides: lookupReadOnly, Loop: builder.LoopConfig{MaxIterations: 4},
 		Hooks: builder.HooksConfig{RequestHooks: []builder.HookRule[builder.RequestHook]{{Spec: tools.HookSpec{Name: "test/hold"}, Hook: func(context.Context, *builder.ModelRequest) error {
 			once.Do(func() {
 				close(entered)

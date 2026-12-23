@@ -274,11 +274,17 @@ func findRecord(state *managerState, id string) *Record {
 
 // update 在记录锁内修改状态，并与运行锁记录和通知一起原子提交。写入被拒绝（失去控制权）时停止 Manager。
 func (m *Manager) update(ctx context.Context, change func(*managerState) ([]effects.Effect, error)) (err error) {
-	unlock, err := m.cfg.Store.Lock(ctx, m.docID)
+	ctx, unlock, err := m.cfg.Store.Lock(ctx, m.docID)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, unlock()) }()
+	defer func() {
+		err = durable.JoinLeaseLost(ctx, err)
+		if errors.Is(err, durable.ErrLeaseLost) {
+			m.abort(err)
+		}
+		err = errors.Join(err, unlock())
+	}()
 	state, err := m.load(ctx)
 	if err != nil {
 		return err
@@ -292,14 +298,10 @@ func (m *Manager) update(ctx context.Context, change func(*managerState) ([]effe
 	if err != nil {
 		return err
 	}
-	err = m.queue.Commit(ctx, []durable.Write{
+	return m.queue.Commit(ctx, []durable.Write{
 		{ID: m.docID, Snapshot: &durable.Snapshot{RunID: m.docID, Version: stateVersion, Data: data}},
 		{ID: m.runnerID, Snapshot: &durable.Snapshot{RunID: m.runnerID, Version: stateVersion, Data: json.RawMessage(`{}`)}},
 	}, notices...)
-	if errors.Is(err, durable.ErrLeaseLost) {
-		m.abort(err)
-	}
-	return err
 }
 
 // trim 只保留最近结束的记录，避免状态随运行时间无限增长。
@@ -325,13 +327,18 @@ func (m *Manager) abort(err error) {
 
 // Run 恢复后台子工作并运行到 ctx 取消，返回前等待全部子工作退出。取消时运行中的记录保持不变，下次启动继续。
 func (m *Manager) Run(ctx context.Context) (err error) {
-	unlock, err := m.cfg.Store.Lock(ctx, m.runnerID)
+	lockCtx, unlock, err := m.cfg.Store.Lock(ctx, m.runnerID)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, unlock()) }()
+	defer func() {
+		if cause := context.Cause(lockCtx); errors.Is(cause, durable.ErrLeaseLost) && !errors.Is(err, cause) {
+			err = errors.Join(err, cause)
+		}
+	}()
 
-	runCtx, fail := context.WithCancelCause(ctx)
+	runCtx, fail := context.WithCancelCause(lockCtx)
 	defer fail(nil)
 	m.mu.Lock()
 	m.runCtx, m.fail = runCtx, fail
@@ -356,7 +363,8 @@ func (m *Manager) Run(ctx context.Context) (err error) {
 	}()
 	defer func() {
 		fail(nil)
-		if queueErr := <-queueDone; queueErr != nil && !errors.Is(queueErr, context.Canceled) {
+		// 队列继承 Manager 的取消原因，同一次失锁只报一次。
+		if queueErr := ignoreCanceled(<-queueDone); !covers(err, queueErr) {
 			err = errors.Join(err, queueErr)
 		}
 	}()
@@ -392,8 +400,23 @@ func causeOf(parent, run context.Context) error {
 	return ignoreCanceled(context.Cause(run))
 }
 
+// covers 报告 next 的每个叶子错误是否都已在 have 中。
+func covers(have, next error) bool {
+	joined, ok := next.(interface{ Unwrap() []error })
+	if !ok {
+		return errors.Is(have, next)
+	}
+	for _, err := range joined.Unwrap() {
+		if !covers(have, err) {
+			return false
+		}
+	}
+	return true
+}
+
 func ignoreCanceled(err error) error {
-	if errors.Is(err, context.Canceled) {
+	// 失锁取消同时带有 context.Canceled，必须上报。
+	if errors.Is(err, context.Canceled) && !errors.Is(err, durable.ErrLeaseLost) {
 		return nil
 	}
 	return err

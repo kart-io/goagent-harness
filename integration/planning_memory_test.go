@@ -65,7 +65,7 @@ func TestMemoryV4UpgradesLegacyStateAndRejectsLegacySessionLog(t *testing.T) {
 			scope := fs.Scope("memory:" + store.NamespaceKey([]string{"t1", "alice"}) + "#0")
 			for _, f := range []struct{ file, id, prefix string }{{"head", "memory/head", "memory-head/"}, {"base", "memory/base/0", "memory-state-blob/"}} {
 				data := coreFixture(t, "memory/testdata/state-v"+version+"/"+f.file+".json")
-				unlock, err := scope.Lock(ctx, f.id)
+				_, unlock, err := scope.Lock(ctx, f.id)
 				require.NoError(t, err)
 				err = scope.Save(ctx, f.id, &durable.Snapshot{RunID: f.id, Plan: "memory", Version: f.prefix + version, Data: data})
 				require.NoError(t, unlock())

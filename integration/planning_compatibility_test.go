@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -88,7 +89,7 @@ func TestPlanningCompatibility(t *testing.T) {
 				} else if old != key {
 					return in, fmt.Errorf("%s execution key changed after reconstruction", label)
 				}
-				if inherited, ok := budget.FromContext(ctx); !ok || inherited != controller || inherited.Configuration() != policy || observe.RunIDFromContext(ctx) != runID || !durable.HasJournal(ctx) {
+				if inherited, ok := budget.FromContext(ctx); !ok || inherited != controller || !reflect.DeepEqual(inherited.Configuration(), policy) || observe.RunIDFromContext(ctx) != runID || !durable.HasJournal(ctx) {
 					return in, fmt.Errorf("%s lost root scope, journal or budget", label)
 				}
 				out, err := agent.AsRunnable().Invoke(ctx, "frozen assignment for "+label)

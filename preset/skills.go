@@ -96,7 +96,7 @@ func buildSkills(ctx context.Context, a *Assembler, c *SkillsConfig) (err error)
 		}
 	}
 	a.AddPrompt(strings.TrimSuffix(sb.String(), "\n"))
-	a.AddTools(skilltool.New(catalog))
+	a.addOwnTools(skilltool.New(catalog))
 	a.AddRules([]policy.Rule{{Tool: ToolLoadSkill, Decision: policy.Allow}}, nil, false)
 	a.SetInfo("skills", strings.Join(names, ","))
 	return nil

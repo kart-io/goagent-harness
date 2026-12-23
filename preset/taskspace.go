@@ -52,7 +52,7 @@ func init() {
 				return errors.New("taskspace 组件需要 Host.Taskspace")
 			}
 			a.taskspace = a.host.Taskspace
-			a.AddTools(append(workspacetools.Tools(a.taskspace), newTodoWriteTool(a.taskspace))...)
+			a.addOwnTools(append(workspacetools.Tools(a.taskspace), newTodoWriteTool(a.taskspace))...)
 			// 这些工具只写任务工作区，没有外部副作用。
 			rules := make([]policy.Rule, 0, 4)
 			for _, name := range []string{constants.ToolWorkspaceList, constants.ToolWorkspaceRead, constants.ToolWorkspaceWrite, ToolTodoWrite} {
