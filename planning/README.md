@@ -35,6 +35,8 @@ This release requires host-owned persistent native workspaces for workspace memb
 
 Approvals bind the goal digest, plan revision, attempt and exact action. Permission revocation is checked before a new write. Undeclared non-idempotent writes use one physical attempt; a lost receipt requires business-key reconciliation or host attention. Model retry and external-effect retry are different contracts. A custom factory must not silently enable interrupted model resend or retry writes without a durable policy.
 
+**One writing run per repository.** Members are checked for conflicts only through their declared `ResourceClaim`s and only within one wave; nothing registers occupancy between two runs. Members that share a `Host.Root` can still collide through undeclared paths (for example `run_command` writing a file nobody claimed), and two concurrent runs on the same `Root` are not coordinated at all. Run at most one writing planning run per repository root; for parallel work give each run its own checkout or `git worktree` and its own `Host.Root`. A task-level worktree provided by the framework is not implemented.
+
 ## Memory and recovery
 
 Automatic recall is revocable context, not an authorized business source. Do not copy it into `Goal.Inputs` or task instructions to bypass deletion. Forget removes eligible recall from subsequent physical model requests; it does not erase business inputs, artifacts, approvals or budgets already recorded by the host. Apply the host's data-retention policy to those stores separately.
