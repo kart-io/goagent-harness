@@ -2,6 +2,10 @@
 
 ## 未发布
 
+## v0.1.0 - 2026-12-25
+
+首个版本，依赖 GoAgent `v0.79.1`。以下为发版前累计的变更。
+
 - 后台审批的 `preset.Approval` 新增 `ArgsBytes` 与 `ArgsDigest`（完整参数的长度与 SHA-256），参数被截断时宿主可据此核对全文（审计 H-12）；文档写明前台委派中断后整体重跑、长任务用后台（审计 H-11）。
 - **破坏性**：`planning` 的图状态版本升到 `planning-state-v2`，`Config` 新增 `ConfirmPlan`、`MaxPlanRounds`（影响策略摘要），`State` 新增 `PlanRounds`、`PlanApproval`。**升级前须跑完或放弃全部在途的持久规划运行。**
 - 新增可选的计划确认门（审计 H-03、H-05）：`Config.ConfirmPlan` 开启后，每个计划修订在执行前等待宿主回答 `plan/confirm/<n>`：批准（绑定目标摘要、修订号与计划摘要）、附意见拒绝（交规划器重规划）或提交修订稿（经 `AdoptPlan` 校验，不耗重规划额度，需再次确认）。`select` 在没有匹配批准时拒绝分配。默认关闭，行为不变。
