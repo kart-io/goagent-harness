@@ -141,15 +141,13 @@ func TestForegroundSubagentView(t *testing.T) {
 	require.Equal(t, []string{""}, invoke(durableRun(), "c1").Read)
 	require.NotEqual(t, want, invoke(durableRun(), "c2").Write[0])
 
-	for name, ctx := range map[string]context.Context{"no call id": durableRun(), "no journal": bound} {
-		id := "c1"
-		if name == "no call id" {
-			id = ""
-		}
-		first, second := invoke(ctx, id), invoke(ctx, id)
-		require.NotEqual(t, first.Write, second.Write, name)
-		require.True(t, strings.HasPrefix(first.Write[0], "agents/agent_worker/"), name)
-	}
+	// 没有日志时无从续接，每次调用独立前缀。
+	first, second := invoke(bound, "c1"), invoke(bound, "c1")
+	require.NotEqual(t, first.Write, second.Write, "no journal")
+	require.True(t, strings.HasPrefix(first.Write[0], "agents/agent_worker/"), "no journal")
+	// 持久执行缺 CallID 时写工具直接拒绝，不再回退到独立前缀（goagent v0.82 起默认 fail-closed）。
+	_, err = tool.Invoke(durableRun(), &interfaces.ToolInput{Args: map[string]any{"task": "x"}})
+	require.ErrorContains(t, err, "requires CallID")
 
 	readOnly := mustView(t, bound, taskspace.View{Read: []string{"docs/"}})
 	v := invoke(readOnly, "c1")

@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/kart-io/goagent v0.80.0
+	github.com/kart-io/goagent v0.82.1
 	github.com/kart-io/goagent-contrib/durable/pgstore v0.14.0
 	github.com/kart-io/goagent-harness v0.0.0
 	github.com/stretchr/testify v1.12.1

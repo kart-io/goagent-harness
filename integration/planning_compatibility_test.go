@@ -157,7 +157,7 @@ func TestPlanningCompatibility(t *testing.T) {
 	for i, model := range models {
 		require.Equal(t, 1, model.Calls())
 		scoped := durable.WithJournal(durable.WithExecutionKey(bound, durable.ChildKey(keys[i].Load().(string), "agent/"+labels[i])), store)
-		record, err := durable.InspectOperation(scoped, "model/answer/0")
+		record, err := durable.InspectOperation(scoped, "model/turn/0")
 		require.NoError(t, err)
 		require.Equal(t, "completed", record.Status, "each agent must persist its actual model result")
 	}

@@ -11,6 +11,7 @@ import (
 	p "github.com/kart-io/goagent-harness/planning"
 	"github.com/kart-io/goagent/builder"
 	corejson "github.com/kart-io/goagent/codec/json"
+	"github.com/kart-io/goagent/core"
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
@@ -111,10 +112,25 @@ func (h *jointHost) role(id string, client *mocks.ScriptedClient) p.AgentConfig 
 		if e != nil {
 			return out, e
 		}
-		out.Runnable = a.AsRunnable()
+		out.Runnable = roleSession{inner: a.AsRunnable(), id: id}
 		out.Close = func(context.Context) error { return nil }
 		return out, nil
 	}}
+}
+
+// roleSession 把调用上下文的会话改为角色自己的会话：Agent 实例终身绑定单一会话（K-15），
+// 各角色须用独立会话，否则规划、审查等角色会共用 scope 的会话日志而互相看到对方的历史。
+type roleSession struct {
+	inner core.Runnable[any, *builder.AgentOutput]
+	id    string
+}
+
+func (r roleSession) Invoke(ctx context.Context, in any) (*builder.AgentOutput, error) {
+	return r.inner.Invoke(tools.WithSessionID(ctx, r.id), in)
+}
+
+func (r roleSession) Stream(ctx context.Context, in any) (<-chan core.StreamChunk[*builder.AgentOutput], error) {
+	return r.inner.Stream(tools.WithSessionID(ctx, r.id), in)
 }
 func (h *jointHost) graph(t *testing.T, c p.Config, d p.Dependencies) *workflow.DurableGraph[p.State] {
 	t.Helper()
@@ -193,9 +209,9 @@ func TestPlanningDistinguishesSourcesRecallAndGeneratedOutput(t *testing.T) {
 	require.Contains(t, jointJSON(t, pc.Requests()[0].Messages), privateSentinel)
 	roleKey := durable.ChildKey(planKey, "tool/planning_plan")
 	sessionKey := durable.ChildKey(roleKey, "agent/planner")
-	for _, op := range []struct{ parent, id string }{{planKey, "tool/planning_plan"}, {sessionKey, "model/answer/0"}, {sessionKey, "memory/recall"}, {sessionKey, "memory/use/0"}} {
+	for _, op := range []struct{ parent, id string }{{planKey, "tool/planning_plan"}, {sessionKey, "model/turn/0"}, {sessionKey, "memory/recall"}, {sessionKey, "memory/use/0"}} {
 		rec, e := durable.InspectOperation(durable.WithExecutionKey(h.ctx, op.parent), op.id)
-		require.NoError(t, e)
+		require.NoError(t, e, op.id)
 		require.NotNil(t, rec, op.id)
 		require.NotEmpty(t, rec.InputHash)
 		require.NotContains(t, jointJSON(t, rec), privateSentinel)

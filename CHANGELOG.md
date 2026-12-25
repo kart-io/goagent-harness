@@ -2,7 +2,12 @@
 
 ## 未发布
 
-- **破坏性**：依赖升级到 GoAgent `v0.80.0`，迁移映射见 GoAgent 的变更记录。对 harness 宿主的影响：
+- **破坏性**：依赖升级到 GoAgent `v0.82.1`（经 v0.80.0、v0.81.0、v0.82.0），迁移映射见 GoAgent 的变更记录。对 harness 宿主的影响：
+  - **v0.82 起远端工具默认按 `DangerHigh` 处理**（默认授权兜底，G-17）：preset 的 `mcp` 组件装配的 MCP 工具在没有审批人时被拒绝。宿主信任自己配置的服务时，须在 `Host.Dispatch.MetadataOverrides` 为各工具（含别名后的名字）确认风险等级，或提供审批人。
+  - **v0.82 起持久执行中的非只读工具必须带 `CallID`**（写工具默认 fail-closed，D-04）：缺 `CallID` 时直接报错，不再退回独立前缀；`subagent` 前台委派同样。
+  - **v0.82 起 Agent 实例终身绑定单一会话**（K-15）：规划角色工厂若给 Agent 配置了与调用上下文不同的 `Identity.SessionID`，调用会返回冲突。需要各角色独立会话时，让工厂返回的 `Runnable` 在调用前用 `tools.WithSessionID` 把上下文会话改为角色会话；否则角色共用 scope 的会话日志。
+  - 纯对话并入统一执行循环（K-01）：纯对话轮的持久操作 ID 由 `model/answer/0` 改为 `model/turn/0`。
+  - `planning` 的规划与审查角色工具显式声明只读（`MetadataOverrides`），与文档约定“工厂只提供只读工具”一致；此前带记忆污点的运行在没有审批人时会被“非只读工具需审批”拒绝。
   - `effects.Queue.Run` 与 `background.Manager.Run` 在运行锁丢失时停止并返回含 `durable.ErrLeaseLost` 的错误；宿主自行实现的 `durable.Store` 须按新的 `Lock` 签名实现。记录锁在读取状态时丢失也按同样方式停止；`Queue.Run` 因内部错误收尾时，被打断的执行留在 `running` 由下次启动判定，不再记为失败重试。
   - 带工具且不限轮数（`BuilderRunner`、`PlanningBuilderFactory` 传 0）现在返回 `KindInvalidConfig`，须设置正数轮数。
   - `Dispatcher` 不再采信工具自报的只读与可并发。preset 装配的编码、技能、溢出读取、任务工作区与子 Agent 状态查询工具由 harness 确认，宿主在 `Host.Dispatch.MetadataOverrides` 里的同名登记优先。MCP 工具、宿主追加的工具，以及直接把 `tools/coding` 装进自己的 `Dispatcher` 或 `builder.Spec.Tools` 的宿主，须自行登记覆盖。

@@ -3,6 +3,7 @@ package preset
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,7 +198,7 @@ func TestSkills(t *testing.T) {
 // taskRunner 按 "工具名 JSON参数" 的任务直接调用子 Agent 的工具，替代模型。
 func taskRunner(runs *atomic.Int32) func(context.Context, *Assembly, string) (string, error) {
 	return func(ctx context.Context, asm *Assembly, task string) (string, error) {
-		runs.Add(1)
+		n := runs.Add(1)
 		name, raw, _ := strings.Cut(task, " ")
 		var args map[string]any
 		if err := json.Unmarshal([]byte(raw), &args); err != nil {
@@ -207,7 +208,8 @@ func taskRunner(runs *atomic.Int32) func(context.Context, *Assembly, string) (st
 		if !ok {
 			return "no tool " + name, nil
 		}
-		out, err := tool.Invoke(ctx, &interfaces.ToolInput{Args: args})
+		// 持久执行中非只读工具必须有 CallID（写工具默认 fail-closed）。
+		out, err := tool.Invoke(ctx, &interfaces.ToolInput{CallID: fmt.Sprintf("task-%d", n), Args: args})
 		if err != nil {
 			return "", err
 		}
