@@ -25,6 +25,18 @@ Executor取得完整冻结 `GoalContext`，以及明确选中的 `GoalInputs` �
 
 `Progress(State)` 按计划顺序投影展示状态，可同时出现多个running任务，不能作为调度、审批或恢复依据。
 
+## 计划确认与返工
+
+`Config.ConfirmPlan`（默认关闭）让每个提交的计划修订在任何任务执行前先等待。等待键是 `plan/confirm/<n>`，附带信息含 `goal_digest`、`plan_revision`、`plan_digest` 与计划本身。回答恰为下列之一：
+
+- `{"plan_digest": d, "approved": true}`：批准绑定目标摘要、修订号与计划摘要；计划一变批准即失效，`select` 没有匹配的批准就拒绝分配。
+- `{"plan_digest": d, "approved": false, "reason": "..."}`：意见作为 `RejectionReason` 交给规划器，并消耗一次重规划。
+- `{"plan_digest": d, "revision": {...PlanDraft}}`：宿主修订稿。与规划器的草稿一样经 `AdoptPlan` 校验，成为下一修订，不消耗重规划，需要再次确认；无效的修订稿作为被拒候选交还规划器。
+
+每次重规划都产生新修订并再次等待。`MaxPlanRounds`（默认 4）限制一次运行的等待轮次。图状态版本升为 `planning-state-v2`：升级前须跑完或放弃在途的持久运行。
+
+写成员可声明 `Member.Reworkable`。其任务的审查返回 `retry` 时，不再终止整单，而是作为新尝试再执行一次（`AttemptKey` 是新的；任务契约没变，所以指纹不变），`Assignment.ReviewNotes` 带上一次审查的问题：最多 16 条，每条原因 256 字节，合计 4 KiB。意见是模型写的文本，只当作不可信的提示。只有第一次尝试可以被打回，且 `MaxTaskAttempts` 里还要有剩余额度。未声明的成员行为不变：写任务的审查不通过就终止。返工是在第一次留下的现状上再写，所以只对“在部分已改动的工作区上重做也安全”的成员声明，并配合 `tools/coding` 的 `WithChangeJournal`。
+
 ## preset成员与效果
 
 `planning-members` 使用 `Host.PlanningMembers`、`Host.PlanningAgentFactory`，由 `Assembly.PlanningExecutor()` 暴露执行器。`PlanningBuilderFactory` 保留journal，默认不重发中断模型请求。成员继承父级pre-hook、guard、当前权限、沙箱/网络上限及环境约束。

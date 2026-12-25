@@ -158,13 +158,13 @@ func TestConfigDefaultsAndBounds(t *testing.T) {
 	}
 	want := input
 	want.Parallelism, want.MaxTasks, want.MaxWaves = 1, 64, 256
-	want.MaxReplans, want.MaxTaskAttempts, want.MaxGoalRounds = 3, 3, 4
+	want.MaxReplans, want.MaxTaskAttempts, want.MaxGoalRounds, want.MaxPlanRounds = 3, 3, 4, 4
 	want.MaxArtifactBytes, want.MaxArtifactTotalBytes, want.MaxStateBytes = 65536, 1048576, 8388608
 	if !reflect.DeepEqual(normalized, want) {
 		t.Fatalf("normalized = %+v, want %+v", normalized, want)
 	}
-	if got := normalized.maxSteps(); got != 1064 {
-		t.Errorf("maxSteps = %d, want 1064", got)
+	if got := normalized.maxSteps(); got != 1080 {
+		t.Errorf("maxSteps = %d, want 1080", got)
 	}
 	normalized.Members[0].Claims[0].Key = "mutated"
 	normalized.Members[0].Capabilities[0] = "mutated"
@@ -217,8 +217,8 @@ func TestConfigDefaultsAndBounds(t *testing.T) {
 		})
 	}
 	input.Members = []Member{{ID: "reader", Version: "v1", ManifestDigest: "manifest", EffectClass: "read_only"}}
-	input.Parallelism, input.MaxGoalRounds, input.MaxReplans = 2, 1, 1
-	input.MaxWaves = (math.MaxInt - 20) / 4
+	input.Parallelism, input.MaxGoalRounds, input.MaxReplans, input.MaxPlanRounds = 2, 1, 1, 1
+	input.MaxWaves = (math.MaxInt - 24) / 4
 	got, err := NormalizeConfig(input)
 	if err != nil || got.Parallelism != 2 || got.maxSteps() != math.MaxInt-3 {
 		t.Fatalf("valid boundary config was changed or rejected: %+v, %v", got, err)

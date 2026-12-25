@@ -54,7 +54,7 @@ func resolveInputs(t TaskSpec, accepted map[string]Attempt) ([]ResolvedInput, bo
 	}
 	return out, true
 }
-func freezeAssignment(s State, t TaskSpec, m Member, inputs []ResolvedInput) (Assignment, error) {
+func freezeAssignment(s State, t TaskSpec, m Member, inputs []ResolvedInput, number, maxAttempts int) (Assignment, error) {
 	fp, err := fingerprint(s.GoalDigest, s.Goal, t, m, inputs)
 	if err != nil {
 		return Assignment{}, err
@@ -65,6 +65,8 @@ func freezeAssignment(s State, t TaskSpec, m Member, inputs []ResolvedInput) (As
 	}
 	g := s.Goal
 	a := Assignment{Task: t, PlanRevision: s.Plan.Revision, GoalDigest: s.GoalDigest, GoalContext: GoalContext{g.Objective, g.Constraints, g.Scope, g.Assumptions, g.Criteria, g.Deliverables}, GoalInputs: sources, Parameters: g.Parameters, Output: g.Output, MemberVersion: m.Version, ManifestDigest: m.ManifestDigest, Claims: m.Claims, Inputs: inputs, Fingerprint: fp}
+	a.Reworkable = m.EffectClass == "write" && m.Reworkable && number <= reworkLimit && number < maxAttempts
+	a.ReviewNotes = reviewNotes(s, t, number)
 	return a.clone(), nil
 }
 
@@ -105,7 +107,7 @@ func currentAccepted(s State, c Config) (map[string]Attempt, error) {
 			if !ready {
 				continue
 			}
-			frozen, err := freezeAssignment(s, t, members[t.MemberID], inputs)
+			frozen, err := freezeAssignment(s, t, members[t.MemberID], inputs, a.Number, c.MaxTaskAttempts)
 			if err != nil {
 				return nil, err
 			}
@@ -191,7 +193,7 @@ func history(s State, root string, c Config) (map[string]attemptHistory, error) 
 			return nil, invalid("写尝试%q的冻结契约或代次无效", a.ExecutionKey)
 		}
 		v.generation = a.Generation
-		v.wrote = a.EffectClass == "write"
+		v.wrote = a.EffectClass == "write" && (!current || !reworked(a, members[t.MemberID]))
 		v.last = a.Number
 		switch a.Status {
 		case "rejected", "superseded", "accepted":
@@ -317,7 +319,7 @@ func allocate(state State, c Config, root string) (State, error) {
 		if !ready {
 			continue
 		}
-		a, err := freezeAssignment(s, t, m, inputs)
+		a, err := freezeAssignment(s, t, m, inputs, h.last+1, c.MaxTaskAttempts)
 		if err != nil {
 			return state, err
 		}
@@ -348,4 +350,42 @@ func allocate(state State, c Config, root string) (State, error) {
 	s.WaveResults = nil
 	s.PendingAction = "execute"
 	return s, nil
+}
+
+// reworkLimit 是同一任务代次中写任务可返工的次数。
+const reworkLimit = 1
+
+// reworked 判断写尝试是否因审查要求重试而被允许再执行一次。
+func reworked(a Attempt, m Member) bool {
+	return m.Reworkable && a.Status == "rejected" && a.Review != nil && a.Review.Verdict == "retry" && a.Number <= reworkLimit
+}
+
+const (
+	maxReviewNotes      = 16
+	maxReviewNoteReason = 256
+	maxReviewNoteBytes  = 4096
+)
+
+// reviewNotes 把上一次尝试（序号 number-1）的重试审查问题整理为限长的结构化意见；没有则返回 nil。
+func reviewNotes(s State, t TaskSpec, number int) []ReviewNote {
+	var notes []ReviewNote
+	size := 0
+	for _, a := range s.Attempts {
+		if a.TaskID != t.ID || a.Generation != t.Generation || a.Number != number-1 || a.Review == nil || a.Review.Verdict != "retry" {
+			continue
+		}
+		for _, issue := range a.Review.Issues {
+			n := ReviewNote{Category: issue.Category, Severity: issue.Severity, CriterionID: issue.CriterionID, Location: issue.Location, Reason: issue.Reason}
+			if len(n.Reason) > maxReviewNoteReason {
+				n.Reason = strings.ToValidUTF8(n.Reason[:maxReviewNoteReason], "")
+			}
+			cost := len(n.Category) + len(n.Severity) + len(n.CriterionID) + len(n.Location) + len(n.Reason)
+			if len(notes) >= maxReviewNotes || size+cost > maxReviewNoteBytes {
+				return notes
+			}
+			size += cost
+			notes = append(notes, n)
+		}
+	}
+	return notes
 }

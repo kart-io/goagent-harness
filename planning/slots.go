@@ -96,7 +96,11 @@ func (f planningGraph) checkAssignment(s State, a Assignment, slot int) error {
 		return fmt.Errorf("冻结任务的上游结果尚未验收")
 	}
 	m := memberDirectory(f.cfg)[task.MemberID]
-	expected, e := freezeAssignment(s, task, m, inputs)
+	at := slices.IndexFunc(s.Attempts, func(x Attempt) bool { return x.ExecutionKey == a.AttemptKey })
+	if at < 0 {
+		return fmt.Errorf("冻结尝试与执行契约不符")
+	}
+	expected, e := freezeAssignment(s, task, m, inputs, s.Attempts[at].Number, f.cfg.MaxTaskAttempts)
 	if e != nil {
 		return e
 	}
@@ -153,7 +157,7 @@ func (f planningGraph) reviewWave(ctx context.Context, s State) (State, error) {
 			continue
 		}
 		at.Status = "rejected"
-		if verdict == "block" || at.EffectClass == "write" {
+		if verdict == "block" || at.EffectClass == "write" && (verdict != "retry" || !a.Reworkable) {
 			action = "stop"
 			reason = why
 		} else if verdict == "replan" && action != "stop" {
