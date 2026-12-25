@@ -130,6 +130,15 @@ func (w *Workspace) resolveWritable(args map[string]any) (rel, reason string) {
 
 // write 写入并按需运行 linter；检查失败时恢复写入前的内容（previous 为 nil 表示原先不存在）并拒绝。
 func (w *Workspace) write(ctx context.Context, resp *tools.ToolErrorResponse, rel string, content, previous []byte, result map[string]any) (*interfaces.ToolOutput, error) {
+	out, err := w.writeLinted(ctx, resp, rel, content, previous, result)
+	// 无论写入成功、被 linter 撤销还是中途失败，改动清单都以当前状态为准。
+	if jerr := w.syncJournal(ctx); jerr != nil {
+		return resp.ExecutionError("failed to persist the change journal", nil, jerr)
+	}
+	return out, err
+}
+
+func (w *Workspace) writeLinted(ctx context.Context, resp *tools.ToolErrorResponse, rel string, content, previous []byte, result map[string]any) (*interfaces.ToolOutput, error) {
 	if _, err := w.fs.WriteFile(ctx, rel, content, env.WriteIntent{}); err != nil {
 		return fileError(resp, rel, err)
 	}

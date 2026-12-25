@@ -75,7 +75,7 @@ coding.WithExecutor(env.LocalExecutor{Root: "/path/to/repo", Env: []string{"HOME
 
 ## 检查点与回滚
 
-写入类工具经 `env.Checkpointed` 在首次修改某个文件前保存原始状态。`ws.Changes()` 列出改动过的文件，`ws.Revert(ctx, paths...)` 恢复原内容与权限位、删除新建的文件，不传参数时回滚全部；回滚后的文件须重新读取才能再修改。`run_command` 对文件的改动不在记录内，需要时用 git 查看。
+写入类工具经 `env.Checkpointed` 在首次修改某个文件前保存原始状态。`ws.Changes()` 列出改动过的文件，`ws.Revert(ctx, paths...)` 恢复原内容与权限位、删除新建的文件，不传参数时回滚全部；回滚后的文件须重新读取才能再修改。`run_command` 对文件的改动不在记录内，需要时用 git 查看。改动记录默认只在进程内，重启后清空；宿主用 `WithChangeJournal`（内置 `FileChangeJournal{Path}`，一个路径对应一个工作区）持久化改动清单后，`Changes` 在重启后仍报告重启前的改动，供结束前验证等门禁使用。日志只存路径与是否新建，不存原始内容，因此重启前的改动不能 `Revert`（作为错误报告，仍保留在 `Changes` 中）。日志由宿主创建并拥有。
 
 ## 结果溢出
 
