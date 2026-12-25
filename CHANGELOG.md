@@ -2,6 +2,8 @@
 
 ## 未发布
 
+- 新增 `scripts/check_api_compat.sh` 与 CI 作业 `API 兼容检查`（审计 H-07）：以最近的 tag 为基线，用 `apidiff` 检查根模块导出 API，出现不兼容变更时失败；PR 带 `breaking-change` 标签或设 `ALLOW_BREAKING=1` 放行。仓库尚无 tag 时跳过，首个 tag 发布后自动生效。
+
 - **破坏性**：依赖升级到 GoAgent `v0.79.1`，`integration/postgres` 同步升级（contrib `durable/pgstore` 升到 `v0.13.0`）。含轮次但不含 `session/schema` 事件的旧会话日志在打开时被拒绝（`session.ErrSessionSchema`），不再续跑或重放，**升级前须跑完或放弃全部在途会话**。摘要与目标锚点按消息 `Kind` 识别，宿主自行构造时改用 `contextpolicy.SummaryMessage`、`contextpolicy.AnchorMessage`。`Kind` 不随 `llm.Message` 的 JSON 序列化，只随会话日志保存，宿主自行序列化历史再传回时摘要与锚点会变成普通用户消息；正文以摘要或锚点前缀开头的用户消息按普通用户原话处理。
 
 - **破坏性**：新增 `taskspace` 组件与 `Host.Taskspace`，接入 GoAgent 的任务级工作区（`core/taskspace`），提供 `workspace_list`、`workspace_read`、`workspace_write` 与 `todo_write`。`todo_write` 从 `tools/coding` 移到该组件：删除 `coding.Workspace.Todos`、`coding.Todo`、`coding.ToolTodoWrite`，`coding.DefaultPolicy` 与 `base: coding` 不再放行 `todo_write`；宿主改用 `preset.Todos(ctx, space)`、`preset.Todo` 与 `preset.ToolTodoWrite`。待办清单写入工作区的 `plan/todos` 并落盘，重启后仍在；没有装配 `taskspace` 组件时不再有 `todo_write`。运行前须用 `taskspace.WithTask` 绑定任务，否则工作区工具全部被拒绝。
