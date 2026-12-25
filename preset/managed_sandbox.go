@@ -86,6 +86,9 @@ func buildManagedWorkspace(ctx context.Context, a *Assembler, c *WorkspaceConfig
 	fsys := sandbox.FileSystem{FileSystem: base, Policy: p}
 	executor := managedPolicyExecutor{session: session, policy: p, ceiling: ceiling}
 	opts := []coding.Option{coding.WithExecutor(executor)}
+	if a.host.ChangeJournal != nil {
+		opts = append(opts, coding.WithChangeJournal(a.host.ChangeJournal))
+	}
 	if c.CommandTimeout > 0 {
 		opts = append(opts, coding.WithCommandTimeout(c.CommandTimeout))
 	}

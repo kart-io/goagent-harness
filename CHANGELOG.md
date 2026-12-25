@@ -3,6 +3,8 @@
 ## 未发布
 
 - **行为变更**：linter 失败后的撤销改为条件撤销（审计 H-13）。文件在写入之后被改动（外部进程写入、或 linter 自行改写）时不再用旧内容覆盖，保留现状并以 `tools.Rejected` 告知模型“未撤销”，改动记录与 `Revert` 不受影响；新建文件被改动后同样不删除。新增 `coding.WithLinterRewrites()`，保留原来的无条件撤销行为（会覆盖 linter 运行期间其他写入者的改动）。依赖“linter 自行改写后仍整体撤销”的宿主须加上该选项。
+
+- 新增 `coding.ChangeJournal`、`coding.FileChangeJournal`、`coding.WithChangeJournal` 与 `preset.Host.ChangeJournal`（审计 H-02）：持久化经写入类工具改动过的文件清单，重启后 `Workspace.Changes` 仍报告重启前的改动，`verify-before-stop` 不再因进程重启而跳过。未设置日志时行为不变（重启后记录清空）。日志只存路径与是否新建，重启前的改动不能 `Revert`（`Revert` 把它们作为错误报告并保留在 `Changes` 中）；`run_command` 对文件的改动仍不在记录内。
 - 新增 `scripts/check_api_compat.sh` 与 CI 作业 `API 兼容检查`（审计 H-07）：以最近的 tag 为基线，用 `apidiff` 检查根模块导出 API，出现不兼容变更时失败；PR 带 `breaking-change` 标签或设 `ALLOW_BREAKING=1` 放行。仓库尚无 tag 时跳过，首个 tag 发布后自动生效。
 
 - **破坏性**：依赖升级到 GoAgent `v0.79.1`，`integration/postgres` 同步升级（contrib `durable/pgstore` 升到 `v0.13.0`）。含轮次但不含 `session/schema` 事件的旧会话日志在打开时被拒绝（`session.ErrSessionSchema`），不再续跑或重放，**升级前须跑完或放弃全部在途会话**。摘要与目标锚点按消息 `Kind` 识别，宿主自行构造时改用 `contextpolicy.SummaryMessage`、`contextpolicy.AnchorMessage`。`Kind` 不随 `llm.Message` 的 JSON 序列化，只随会话日志保存，宿主自行序列化历史再传回时摘要与锚点会变成普通用户消息；正文以摘要或锚点前缀开头的用户消息按普通用户原话处理。
