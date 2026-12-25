@@ -7,6 +7,20 @@
   - 带工具且不限轮数（`BuilderRunner`、`PlanningBuilderFactory` 传 0）现在返回 `KindInvalidConfig`，须设置正数轮数。
   - `Dispatcher` 不再采信工具自报的只读与可并发。preset 装配的编码、技能、溢出读取、任务工作区与子 Agent 状态查询工具由 harness 确认，宿主在 `Host.Dispatch.MetadataOverrides` 里的同名登记优先。MCP 工具、宿主追加的工具，以及直接把 `tools/coding` 装进自己的 `Dispatcher` 或 `builder.Spec.Tools` 的宿主，须自行登记覆盖。
 
+## v0.1.0 - 2026-12-25
+
+首个版本，依赖 GoAgent `v0.79.1`。以下为发版前累计的变更。
+
+- 后台审批的 `preset.Approval` 新增 `ArgsBytes` 与 `ArgsDigest`（完整参数的长度与 SHA-256），参数被截断时宿主可据此核对全文（审计 H-12）；文档写明前台委派中断后整体重跑、长任务用后台（审计 H-11）。
+- **破坏性**：`planning` 的图状态版本升到 `planning-state-v2`，`Config` 新增 `ConfirmPlan`、`MaxPlanRounds`（影响策略摘要），`State` 新增 `PlanRounds`、`PlanApproval`。**升级前须跑完或放弃全部在途的持久规划运行。**
+- 新增可选的计划确认门（审计 H-03、H-05）：`Config.ConfirmPlan` 开启后，每个计划修订在执行前等待宿主回答 `plan/confirm/<n>`：批准（绑定目标摘要、修订号与计划摘要）、附意见拒绝（交规划器重规划）或提交修订稿（经 `AdoptPlan` 校验，不耗重规划额度，需再次确认）。`select` 在没有匹配批准时拒绝分配。默认关闭，行为不变。
+- 新增写任务返工（审计 H-04）：`Member.Reworkable`（仅写成员）与 `Assignment.Reworkable`、`Assignment.ReviewNotes`。声明后写任务的 `retry` 审查可再执行一次（新尝试，最多一次），上一次审查的问题以限长（16 条、每条原因 256 字节、合计 4 KiB）的结构化意见带入；只读任务的重试同样带上意见。未声明的写成员行为不变。
+- 文档：`planning` 写明“一个仓库同一时间只跑一个写入型 run”，并行须各用独立检出与 `Host.Root`；成员冲突只按声明的资源在同一波次内比较（审计 H-06）。
+- **行为变更**：linter 失败后的撤销改为条件撤销（审计 H-13）。文件在写入之后被改动（外部进程写入、或 linter 自行改写）时不再用旧内容覆盖，保留现状并以 `tools.Rejected` 告知模型“未撤销”，改动记录与 `Revert` 不受影响；新建文件被改动后同样不删除。新增 `coding.WithLinterRewrites()`，保留原来的无条件撤销行为（会覆盖 linter 运行期间其他写入者的改动）。依赖“linter 自行改写后仍整体撤销”的宿主须加上该选项。
+
+- 新增 `coding.ChangeJournal`、`coding.FileChangeJournal`、`coding.WithChangeJournal` 与 `preset.Host.ChangeJournal`（审计 H-02）：持久化经写入类工具改动过的文件清单，重启后 `Workspace.Changes` 仍报告重启前的改动，`verify-before-stop` 不再因进程重启而跳过。未设置日志时行为不变（重启后记录清空）。日志只存路径与是否新建，重启前的改动不能 `Revert`（`Revert` 把它们作为错误报告并保留在 `Changes` 中）；`run_command` 对文件的改动仍不在记录内。
+- 新增 `scripts/check_api_compat.sh` 与 CI 作业 `API 兼容检查`（审计 H-07）：以最近的 tag 为基线，用 `apidiff` 检查根模块导出 API，出现不兼容变更时失败；PR 带 `breaking-change` 标签或设 `ALLOW_BREAKING=1` 放行。仓库尚无 tag 时跳过，首个 tag 发布后自动生效。
+
 - **破坏性**：依赖升级到 GoAgent `v0.79.1`，`integration/postgres` 同步升级（contrib `durable/pgstore` 升到 `v0.13.0`）。含轮次但不含 `session/schema` 事件的旧会话日志在打开时被拒绝（`session.ErrSessionSchema`），不再续跑或重放，**升级前须跑完或放弃全部在途会话**。摘要与目标锚点按消息 `Kind` 识别，宿主自行构造时改用 `contextpolicy.SummaryMessage`、`contextpolicy.AnchorMessage`。`Kind` 不随 `llm.Message` 的 JSON 序列化，只随会话日志保存，宿主自行序列化历史再传回时摘要与锚点会变成普通用户消息；正文以摘要或锚点前缀开头的用户消息按普通用户原话处理。
 
 - **破坏性**：新增 `taskspace` 组件与 `Host.Taskspace`，接入 GoAgent 的任务级工作区（`core/taskspace`），提供 `workspace_list`、`workspace_read`、`workspace_write` 与 `todo_write`。`todo_write` 从 `tools/coding` 移到该组件：删除 `coding.Workspace.Todos`、`coding.Todo`、`coding.ToolTodoWrite`，`coding.DefaultPolicy` 与 `base: coding` 不再放行 `todo_write`；宿主改用 `preset.Todos(ctx, space)`、`preset.Todo` 与 `preset.ToolTodoWrite`。待办清单写入工作区的 `plan/todos` 并落盘，重启后仍在；没有装配 `taskspace` 组件时不再有 `todo_write`。运行前须用 `taskspace.WithTask` 绑定任务，否则工作区工具全部被拒绝。

@@ -89,7 +89,7 @@ presets:
 | `compaction` | `maxTokens`（默认 100000）、`keepTokens`（默认 maxTokens/4）、`instructions` | 单例。对话压缩，需要 `Host.CompactionModel`；保留用户原话与计划模式切换，附上任务工作区概况，见下文 |
 | `taskspace` | 无 | 单例。任务级工作区，需要 `Host.Taskspace`，提供 `workspace_list`、`workspace_read`、`workspace_write` 与 `todo_write`，见下文 |
 | `loop-detect` | `window`（默认 30）、`repeats`（默认 3）、`fileEdits`（默认 8）、`commandRepeats`（默认 6）、`editTools`（默认 write_file、edit_file、multi_edit）、`haltRepeats`（默认 0 不结束） | 单例。最近的工具调用中相同参数与相同结果重复、同一文件反复编辑，或相近的 `run_command` 命令反复运行时（只比较第一行与管道之前的部分，去掉 `2>&1`、`>/dev/null` 与 `-flag=value`），在工具结果后追加提醒，要求模型换一种做法；`haltRepeats` 达到时结束本轮并说明原因。只依据消息历史，持久运行恢复时结果一致 |
-| `verify-before-stop` | `command`（必填）、`maxAttempts`（默认 3） | 单例，需要 `workspace`。模型给出最终答复前在工作区运行检查命令，失败时把输出交还模型续跑；本会话还没有经写入类工具改动文件时不检查。改动过的文件按路径排序作为位置参数传给命令，可用 `"$@"` 只检查相关部分。命令与 `run_command` 同样只继承 `envAllowlist` 放行的环境变量 |
+| `verify-before-stop` | `command`（必填）、`maxAttempts`（默认 3） | 单例，需要 `workspace`。模型给出最终答复前在工作区运行检查命令，失败时把输出交还模型续跑；本会话还没有经写入类工具改动文件时不检查（改动记录默认只在进程内，重启后清空；宿主设置 `Host.ChangeJournal` 后重启前的改动也算在内）。改动过的文件按路径排序作为位置参数传给命令，可用 `"$@"` 只检查相关部分。命令与 `run_command` 同样只继承 `envAllowlist` 放行的环境变量 |
 | `wrap-up` | `warnBefore`（默认 1m） | 单例。本轮最后一次请求撤掉工具时，以及距运行截止不到 `warnBefore` 时，在运行上下文中要求模型收尾，说明已完成和未完成的部分；运行没有截止时间时只做前一种提示 |
 
 | 沙箱模式 | 文件工具 | 命令（含 git、lint） |
@@ -244,7 +244,8 @@ presets:
   - 实例在分配时崩溃：Provider 实现 `sandbox.InstanceFinder` 时按 Scope 查回；没有实现时子工作失败（`sandbox_unknown`），不会再分配一个，这条释放进入 `Manager.Problems` 由宿主处理。`Create` 返回错误但没有声明 `sandbox.ErrNotCreated` 时同样按结果未知处理：响应可能只是丢了。
   - `Build` 时托管沙箱用占位环境校验，`CheckPolicy` 推迟到每次运行：后端不满足策略时子工作失败，`Build` 不报错。
   - 前台子 Agent 位于后台链路中时保留日志，审批等待能穿到外层续跑；宿主自定义 `RunAgent` 时须在有日志时启用持久范围，并按需要开启 `WithInterruptedModelResend`，可参考 `BuilderRunner`。
-- 子 Agent 不写持久日志：父 Agent 的日志记录整次委派，中断的委派按父调用的策略整体重跑。
+- 子 Agent 不写持久日志：父 Agent 的日志记录整次委派，中断的委派按父调用的策略整体重跑，子级已完成的步骤不复用。长时间的委派请用后台模式，它的子工作单独持久、重启后续跑。
+  - 后台审批的 `Approval.Args` 超过 4 KiB 时只展示前缀（`ArgsTruncated` 为真），`ArgsBytes` 与 `ArgsDigest`（SHA-256）描述完整参数。没有看到全文就不要批准大参数的写操作：宿主应从自己的记录中取出该调用的参数，按 `ArgsDigest` 核对后再答复，核对不了就答复 `ApprovalDeny`。
 
 ## 计划模式
 

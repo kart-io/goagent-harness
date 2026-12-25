@@ -25,6 +25,18 @@ Executor取得完整冻结 `GoalContext`，以及明确选中的 `GoalInputs` �
 
 `Progress(State)` 按计划顺序投影展示状态，可同时出现多个running任务，不能作为调度、审批或恢复依据。
 
+## 计划确认与返工
+
+`Config.ConfirmPlan`（默认关闭）让每个提交的计划修订在任何任务执行前先等待。等待键是 `plan/confirm/<n>`，附带信息含 `goal_digest`、`plan_revision`、`plan_digest` 与计划本身。回答恰为下列之一：
+
+- `{"plan_digest": d, "approved": true}`：批准绑定目标摘要、修订号与计划摘要；计划一变批准即失效，`select` 没有匹配的批准就拒绝分配。
+- `{"plan_digest": d, "approved": false, "reason": "..."}`：意见作为 `RejectionReason` 交给规划器，并消耗一次重规划。
+- `{"plan_digest": d, "revision": {...PlanDraft}}`：宿主修订稿。与规划器的草稿一样经 `AdoptPlan` 校验，成为下一修订，不消耗重规划，需要再次确认；无效的修订稿作为被拒候选交还规划器。
+
+每次重规划都产生新修订并再次等待。`MaxPlanRounds`（默认 4）限制一次运行的等待轮次。图状态版本升为 `planning-state-v2`：升级前须跑完或放弃在途的持久运行。
+
+写成员可声明 `Member.Reworkable`。其任务的审查返回 `retry` 时，不再终止整单，而是作为新尝试再执行一次（`AttemptKey` 是新的；任务契约没变，所以指纹不变），`Assignment.ReviewNotes` 带上一次审查的问题：最多 16 条，每条原因 256 字节，合计 4 KiB。意见是模型写的文本，只当作不可信的提示。只有第一次尝试可以被打回，且 `MaxTaskAttempts` 里还要有剩余额度。未声明的成员行为不变：写任务的审查不通过就终止。返工是在第一次留下的现状上再写，所以只对“在部分已改动的工作区上重做也安全”的成员声明，并配合 `tools/coding` 的 `WithChangeJournal`。
+
 ## preset成员与效果
 
 `planning-members` 使用 `Host.PlanningMembers`、`Host.PlanningAgentFactory`，由 `Assembly.PlanningExecutor()` 暴露执行器。`PlanningBuilderFactory` 保留journal，默认不重发中断模型请求。成员继承父级pre-hook、guard、当前权限、沙箱/网络上限及环境约束。
@@ -34,6 +46,8 @@ Executor取得完整冻结 `GoalContext`，以及明确选中的 `GoalInputs` �
 本轮要求工作区成员使用宿主持久native目录，拒绝嵌套subagent，并在审批或执行前拒绝规划成员的 `PreSubstitute`。普通非planning subagent保持原有行为；未知工具直接报错。需要的工具应预先注册并授权，不能依赖运行时替换。
 
 审批绑定目标摘要、计划修订、attempt与精确动作。新写入前再次检查撤权。未声明幂等性的写操作只有一次物理尝试，回执丢失后须按业务键核对或转宿主attention。模型重试与外部效果重试是不同契约；自定义Factory不能悄悄开启中断重发，或在无持久策略时重试写入。
+
+**一个仓库同一时间只跑一个写入型 run。** 成员冲突只按已声明的 `ResourceClaim` 在同一波次内比较，两个 run 之间没有任何占用登记。共用同一个 `Host.Root` 的成员仍可能通过未声明的路径冲突（例如 `run_command` 写了没人声明的文件），同一 `Root` 上并发的两个 run 则完全不受协调。每个仓库根目录同时最多跑一个会写入的规划 run；需要并行时为每个 run 单独准备检出或 `git worktree`，并使用各自的 `Host.Root`。框架提供的任务级 worktree 尚未实现。
 
 ## 记忆与恢复
 

@@ -67,6 +67,9 @@ type Host struct {
 	// Taskspace 是任务级工作区，taskspace 组件需要它。宿主用 taskspace.New 创建并拥有其 Store，
 	// 运行前用 taskspace.WithTask 在 ctx 上绑定工作区任务。
 	Taskspace taskspace.Space
+	// ChangeJournal 持久化经写入类工具改动过的文件清单，重启后结束前验证据此不会因改动记录丢失而跳过。
+	// 为 nil 时改动记录只在进程内，重启后清空。宿主拥有它；一个日志只对应一个工作区。
+	ChangeJournal coding.ChangeJournal
 }
 
 // buildOptions 是作为子 Agent 装配时的约束。

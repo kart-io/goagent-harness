@@ -100,11 +100,57 @@ func TestLinterUndoEdgeCases(t *testing.T) {
 	mustReject(t, w, ToolEditFile, map[string]any{"path": "a.txt", "old_string": "good", "new_string": "bad"}, "failed to run")
 	require.Equal(t, "good\n", readFile(t, w, "a.txt"))
 
-	w = newTestWorkspace(t, WithLinter(func(p string) []string {
+	// 宿主声明 linter 会改写文件时，自行改写也一并撤销。
+	w = newTestWorkspace(t, WithLinterRewrites(), WithLinter(func(p string) []string {
 		return []string{"sh", "-c", `echo fixed >> "$0"; exit 1`, p}
 	}))
 	writeFile(t, w, "a.txt", "good\n")
 	mustSucceed(t, w, ToolReadFile, map[string]any{"path": "a.txt"})
 	mustReject(t, w, ToolEditFile, map[string]any{"path": "a.txt", "old_string": "good", "new_string": "bad"}, "linter failed")
 	require.Equal(t, "good\n", readFile(t, w, "a.txt"))
+}
+
+// H-13：linter 运行期间文件被改动（外部写入或 linter 自改）时，默认不用旧内容覆盖。
+func TestLinterUndoKeepsConcurrentChanges(t *testing.T) {
+	t.Run("文件被改写", func(t *testing.T) {
+		w := newTestWorkspace(t, WithLinter(func(p string) []string {
+			return []string{"sh", "-c", `echo external >> "$0"; exit 1`, p}
+		}))
+		writeFile(t, w, "a.txt", "good\n")
+		mustSucceed(t, w, ToolReadFile, map[string]any{"path": "a.txt"})
+		mustReject(t, w, ToolEditFile, map[string]any{"path": "a.txt", "old_string": "good", "new_string": "bad"}, "NOT undone")
+		require.Equal(t, "bad\nexternal\n", readFile(t, w, "a.txt"), "外部写入的内容不被旧内容覆盖")
+		require.Equal(t, []env.Change{{Path: "a.txt"}}, w.Changes(), "改动记录保留，仍可 Revert")
+		require.NoError(t, w.Revert(context.Background(), "a.txt"))
+		require.Equal(t, "good\n", readFile(t, w, "a.txt"))
+	})
+
+	t.Run("文件被外部删除", func(t *testing.T) {
+		w := newTestWorkspace(t, WithLinter(func(p string) []string {
+			return []string{"sh", "-c", `rm "$0"; exit 1`, p}
+		}))
+		writeFile(t, w, "a.txt", "good\n")
+		mustSucceed(t, w, ToolReadFile, map[string]any{"path": "a.txt"})
+		mustReject(t, w, ToolEditFile, map[string]any{"path": "a.txt", "old_string": "good", "new_string": "bad"}, "NOT undone")
+		_, err := os.Stat(filepath.Join(w.Root(), "a.txt"))
+		require.True(t, os.IsNotExist(err), "外部删除不被旧内容复活")
+	})
+
+	t.Run("新建文件被改写", func(t *testing.T) {
+		w := newTestWorkspace(t, WithLinter(func(p string) []string {
+			return []string{"sh", "-c", `echo external >> "$0"; exit 1`, p}
+		}))
+		mustReject(t, w, ToolWriteFile, map[string]any{"path": "new.txt", "content": "BAD"}, "NOT undone")
+		require.Equal(t, "BADexternal\n", readFile(t, w, "new.txt"), "新建文件被改写后不删除")
+	})
+
+	t.Run("linter 未改动时照常撤销", func(t *testing.T) {
+		w := newTestWorkspace(t, WithLinter(func(p string) []string {
+			return []string{"sh", "-c", `exit 1`, p}
+		}))
+		writeFile(t, w, "a.txt", "good\n")
+		mustSucceed(t, w, ToolReadFile, map[string]any{"path": "a.txt"})
+		mustReject(t, w, ToolEditFile, map[string]any{"path": "a.txt", "old_string": "good", "new_string": "bad"}, "was undone")
+		require.Equal(t, "good\n", readFile(t, w, "a.txt"))
+	})
 }

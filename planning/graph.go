@@ -60,7 +60,7 @@ func DurableConfig(c Config, d Dependencies, store durable.Store) (workflow.Dura
 	if d.GoalResolver != nil {
 		components["goal_resolver"] = d.GoalResolverVersion
 	}
-	return workflow.DurableConfig{Store: store, Version: c.Version, StateVersion: "planning-state-v1", Components: components}, nil
+	return workflow.DurableConfig{Store: store, Version: c.Version, StateVersion: "planning-state-v2", Components: components}, nil
 }
 
 func boundedState(prev, next State, c Config) (State, error) {
@@ -96,7 +96,7 @@ func NewGraph(c Config, d Dependencies) (*workflow.Graph[State], error) {
 	identity := func(_ context.Context, s State) (State, error) { return s, nil }
 	nodes := map[string]workflow.Node[State]{
 		"normalize": f.normalize, "resolve_goal": f.resolve, "clarify_goal": f.clarify, "confirm_goal": f.confirm,
-		"plan": f.plan, "validate": f.validate, "select": f.selectWave,
+		"plan": f.plan, "validate": f.validate, "confirm_plan": f.confirmPlan, "select": f.selectWave,
 		"review": f.reviewWave, "revise": f.revise, "final_review": f.finalReview,
 		"finish": identity, "stop": identity,
 	}
@@ -123,8 +123,9 @@ func NewGraph(c Config, d Dependencies) (*workflow.Graph[State], error) {
 		"normalize":    {"plan", "resolve_goal"},
 		"resolve_goal": {"resolve_goal", "clarify_goal", "confirm_goal"},
 		"clarify_goal": {"resolve_goal"}, "confirm_goal": {"plan"},
-		"plan": {"validate", "revise"}, "revise": {"validate", "revise"}, "validate": {"select", "revise"},
-		"select": {"execute", "final_review"}, "execute": {"review"}, "review": {"select", "revise"},
+		"plan": {"validate", "revise"}, "revise": {"validate", "revise"}, "validate": {"select", "revise", "confirm_plan"},
+		"confirm_plan": {"select", "revise", "validate"},
+		"select":       {"execute", "final_review"}, "execute": {"review"}, "review": {"select", "revise"},
 		"final_review": {"finish", "revise"},
 	}
 	for from, targets := range routes {
@@ -182,6 +183,11 @@ func (f planningGraph) validate(_ context.Context, s State) (State, error) {
 	if e != nil {
 		return rejectCandidate(s, e)
 	}
+	if f.cfg.ConfirmPlan && n.PendingAction == "select" {
+		// 每次采用新的计划修订都要重新确认。
+		n.PlanApproval = nil
+		n.PendingAction = "confirm_plan"
+	}
 	return n, nil
 }
 
@@ -197,6 +203,13 @@ func withinStateLimit(v any, c Config) error {
 }
 
 func (f planningGraph) selectWave(ctx context.Context, s State) (State, error) {
+	if f.cfg.ConfirmPlan && s.Outcome == nil {
+		if ok, e := planApproved(s); e != nil {
+			return s, e
+		} else if !ok {
+			return blocked(s, "计划未获确认"), nil
+		}
+	}
 	return Allocate(s, f.cfg, observe.RunIDFromContext(ctx))
 }
 

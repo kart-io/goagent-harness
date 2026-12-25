@@ -10,6 +10,25 @@ permissions:
   contents: read
 
 jobs:
+  # 以最近的 tag 为基线检查根模块导出 API；仓库还没有 tag 时脚本直接跳过。
+  # 已在 CHANGELOG 声明破坏性变更的 PR，给 PR 加 breaking-change 标签放行。
+  api-compat:
+    name: API 兼容检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - name: 检查相对最近 tag 的不兼容 API 变更
+        env:
+          ALLOW_BREAKING: ${{ contains(github.event.pull_request.labels.*.name, 'breaking-change') && '1' || '0' }}
+        run: bash scripts/check_api_compat.sh
+
   test:
     name: Test
     runs-on: ubuntu-latest

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +35,11 @@ type Workspace struct {
 	commandTimeout time.Duration
 	maxOutputBytes int
 	linter         Linter
+	// linterRewrites 为真时 linter 失败后无条件恢复写入前的内容，见 WithLinterRewrites。
+	linterRewrites bool
+	// journal 非 nil 时持久化改动清单；restored 是重启前已记录、本进程没有原始内容的改动（路径到是否新建）。
+	journal  ChangeJournal
+	restored map[string]bool
 
 	// editMu 让编辑的"读取当前内容、计算、写回"串行，同一轮并发编辑同一文件不会因版本冲突被拒。
 	editMu sync.Mutex
@@ -61,10 +67,27 @@ func WithMaxOutputBytes(n int) Option {
 	return func(w *Workspace) { w.maxOutputBytes = n }
 }
 
+// WithChangeJournal 让 Changes 在进程重启后仍报告重启前经写入类工具改动过的文件，
+// 结束前验证（verify-before-stop）据此不会因重启而跳过。重启前的改动没有原始内容，不能 Revert。
+// New 在构造时读取日志，读取失败即报错。
+func WithChangeJournal(j ChangeJournal) Option {
+	return func(w *Workspace) { w.journal = j }
+}
+
 // WithLinter 在 write_file、edit_file、multi_edit 写入后运行检查；检查失败时撤销本次写入，
 // 把检查输出交给模型（SWE-agent 的消融显示带 lint 的编辑对成功率影响最大）。
+// 撤销只在文件内容仍是本次写入的内容时进行：linter 运行期间文件被改动（外部进程写入，
+// 或 linter 自行改写）时不覆盖，保留现状并拒绝，改动记录与 Revert 不受影响。
+// linter 会改写文件、且仍要求失败时一并撤销的宿主，用 WithLinterRewrites。
 func WithLinter(l Linter) Option {
 	return func(w *Workspace) { w.linter = l }
+}
+
+// WithLinterRewrites 让 linter 失败后无条件恢复写入前的内容，包括 linter 自己做的改写。
+// 无法区分 linter 的改写与外部进程在 linter 运行期间的写入，因此会覆盖后者；
+// 只在 linter 确实会改写文件、且没有其他写入者共用该目录时启用。须与 WithLinter 一起使用。
+func WithLinterRewrites() Option {
+	return func(w *Workspace) { w.linterRewrites = true }
 }
 
 // NewWorkspace 以宿主机目录 root 为工作区，命令默认在该目录执行。
@@ -108,6 +131,20 @@ func New(fsys env.FileSystem, executor env.Executor, opts ...Option) (*Workspace
 	if w.exec == nil {
 		return nil, errors.New("workspace executor must not be nil")
 	}
+	if w.journal != nil {
+		prior, err := w.journal.Load(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("load change journal: %w", err)
+		}
+		w.restored = make(map[string]bool, len(prior))
+		for _, c := range prior {
+			rel, err := fsys.Resolve(c.Path)
+			if err != nil {
+				return nil, fmt.Errorf("change journal path %q: %w", c.Path, err)
+			}
+			w.restored[rel] = w.restored[rel] || c.Created
+		}
+	}
 	if w.commandTimeout <= 0 || w.maxOutputBytes <= 0 {
 		return nil, errors.New("workspace command timeout and max output must be positive")
 	}
@@ -134,15 +171,62 @@ func (w *Workspace) Tools() []interfaces.Tool {
 	}
 }
 
-// Changes 返回经写入类工具改动过的文件。run_command 等命令对文件的改动不在其中。
-func (w *Workspace) Changes() []env.Change { return w.cp.Changes() }
+// Changes 返回经写入类工具改动过的文件，按路径排序。run_command 等命令对文件的改动不在其中。
+// 配置了 WithChangeJournal 时，重启前已记录的改动也在其中。
+func (w *Workspace) Changes() []env.Change {
+	live := w.cp.Changes()
+	if len(w.restored) == 0 {
+		return live
+	}
+	merged := make(map[string]bool, len(live)+len(w.restored))
+	for rel, created := range w.restored {
+		merged[rel] = created
+	}
+	for _, c := range live {
+		merged[c.Path] = merged[c.Path] || c.Created
+	}
+	out := make([]env.Change, 0, len(merged))
+	for rel, created := range merged {
+		out = append(out, env.Change{Path: rel, Created: created})
+	}
+	slices.SortFunc(out, func(a, b env.Change) int { return strings.Compare(a.Path, b.Path) })
+	return out
+}
+
+// syncJournal 把当前改动清单写入日志，调用方须持有 editMu。
+func (w *Workspace) syncJournal(ctx context.Context) error {
+	if w.journal == nil {
+		return nil
+	}
+	return w.journal.Save(ctx, w.Changes())
+}
 
 // Revert 把文件恢复到首次修改前的状态，不传 paths 时回滚全部；回滚后的文件须重新读取才能修改。
+// 重启前记录的改动没有原始内容，不能回滚：它们保留在 Changes 中，并作为错误报告。
 func (w *Workspace) Revert(ctx context.Context, paths ...string) error {
 	w.editMu.Lock()
 	defer w.editMu.Unlock()
 	before := w.cp.Changes()
-	err := w.cp.Revert(ctx, paths...)
+	var errs []error
+	revertable := paths
+	if len(paths) > 0 {
+		revertable = nil
+		live := map[string]bool{}
+		for _, c := range before {
+			live[c.Path] = true
+		}
+		for _, p := range paths {
+			rel, err := w.fs.Resolve(p)
+			if err == nil && !live[rel] && w.restored[rel] {
+				errs = append(errs, fmt.Errorf("%s was changed before the last restart and has no original content to restore", rel))
+				continue
+			}
+			revertable = append(revertable, p)
+		}
+	}
+	if len(paths) == 0 || len(revertable) > 0 {
+		errs = append(errs, w.cp.Revert(ctx, revertable...))
+	}
 	remaining := map[string]bool{}
 	for _, c := range w.cp.Changes() {
 		remaining[c.Path] = true
@@ -152,7 +236,19 @@ func (w *Workspace) Revert(ctx context.Context, paths ...string) error {
 			w.fs.Forget(c.Path)
 		}
 	}
-	return err
+	if len(paths) == 0 {
+		live := map[string]bool{}
+		for _, c := range before {
+			live[c.Path] = true
+		}
+		for rel := range w.restored {
+			if !live[rel] {
+				errs = append(errs, fmt.Errorf("%s was changed before the last restart and has no original content to restore", rel))
+			}
+		}
+	}
+	errs = append(errs, w.syncJournal(ctx))
+	return errors.Join(errs...)
 }
 
 // projectInstructionFiles 是约定的项目说明文件，按此顺序拼接。
