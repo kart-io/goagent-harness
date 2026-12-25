@@ -2,6 +2,8 @@ package preset
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -370,6 +372,23 @@ type Approval struct {
 	Reason        string `json:"reason,omitempty"`
 	Args          string `json:"args"`
 	ArgsTruncated bool   `json:"args_truncated,omitempty"`
+	// ArgsBytes 与 ArgsDigest 描述完整参数（JSON 编码），不随截断变化：宿主可用它们核对自己从别处取得的全文是否就是等待审批的那一份。
+	ArgsBytes  int    `json:"args_bytes"`
+	ArgsDigest string `json:"args_digest"`
+}
+
+// newApproval 构造展示用的审批内容；参数超过 maxApprovalArgs 时只展示前缀，并附完整参数的长度与 SHA-256。
+func newApproval(tool, reason string, args any) (Approval, error) {
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return Approval{}, err
+	}
+	sum := sha256.Sum256(raw)
+	approval := Approval{Tool: tool, Reason: reason, Args: string(raw), ArgsBytes: len(raw), ArgsDigest: hex.EncodeToString(sum[:])}
+	if len(raw) > maxApprovalArgs {
+		approval.Args, approval.ArgsTruncated = strings.ToValidUTF8(string(raw[:maxApprovalArgs]), ""), true
+	}
+	return approval, nil
 }
 
 // ApprovalOf 取出等待中的审批调用。不是审批等待（如子流程自身的等待）时报错。
@@ -396,13 +415,9 @@ func (d deferredApprover) Approve(ctx context.Context, req tools.ApprovalRequest
 		}
 		return tools.ApprovalResult{Outcome: tools.ApprovalRejected}, nil
 	}
-	args, err := json.Marshal(req.Call.Args)
+	approval, err := newApproval(req.Call.Tool, req.Reason, req.Call.Args)
 	if err != nil {
 		return tools.ApprovalResult{}, err
-	}
-	approval := Approval{Tool: req.Call.Tool, Reason: req.Reason, Args: string(args)}
-	if len(approval.Args) > maxApprovalArgs {
-		approval.Args, approval.ArgsTruncated = strings.ToValidUTF8(approval.Args[:maxApprovalArgs], ""), true
 	}
 	continuation, err := json.Marshal(approval)
 	if err != nil {
