@@ -34,6 +34,8 @@ type Workspace struct {
 	commandTimeout time.Duration
 	maxOutputBytes int
 	linter         Linter
+	// linterRewrites 为真时 linter 失败后无条件恢复写入前的内容，见 WithLinterRewrites。
+	linterRewrites bool
 
 	// editMu 让编辑的"读取当前内容、计算、写回"串行，同一轮并发编辑同一文件不会因版本冲突被拒。
 	editMu sync.Mutex
@@ -63,8 +65,18 @@ func WithMaxOutputBytes(n int) Option {
 
 // WithLinter 在 write_file、edit_file、multi_edit 写入后运行检查；检查失败时撤销本次写入，
 // 把检查输出交给模型（SWE-agent 的消融显示带 lint 的编辑对成功率影响最大）。
+// 撤销只在文件内容仍是本次写入的内容时进行：linter 运行期间文件被改动（外部进程写入，
+// 或 linter 自行改写）时不覆盖，保留现状并拒绝，改动记录与 Revert 不受影响。
+// linter 会改写文件、且仍要求失败时一并撤销的宿主，用 WithLinterRewrites。
 func WithLinter(l Linter) Option {
 	return func(w *Workspace) { w.linter = l }
+}
+
+// WithLinterRewrites 让 linter 失败后无条件恢复写入前的内容，包括 linter 自己做的改写。
+// 无法区分 linter 的改写与外部进程在 linter 运行期间的写入，因此会覆盖后者；
+// 只在 linter 确实会改写文件、且没有其他写入者共用该目录时启用。须与 WithLinter 一起使用。
+func WithLinterRewrites() Option {
+	return func(w *Workspace) { w.linterRewrites = true }
 }
 
 // NewWorkspace 以宿主机目录 root 为工作区，命令默认在该目录执行。

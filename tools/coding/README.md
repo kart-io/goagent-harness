@@ -68,7 +68,7 @@ coding.WithExecutor(env.LocalExecutor{Root: "/path/to/repo", Env: []string{"HOME
 - **路径限定**：由 `env.LocalFS` 保证，每次操作都重新解析路径，越界或经符号链接指向工作区外时返回参数错误。
 - **先读后改**：由 `env.Observed` 保证：修改已存在的文件前必须用 `read_file` 读过，写入以读到的版本为条件，读后被外部改动则拒绝；自己写入的内容视为已读。同一工作区的编辑串行执行，同一轮并发编辑同一文件不会丢失改动。
 - **保护 `.git`**：写入类工具拒绝 `.git` 目录内的路径；git 工具固定关闭 `core.fsmonitor` 与 hooks，`git_diff` 不调用外部 diff 和 textconv。代价是 `git_commit` 不运行仓库的 pre-commit 等钩子，需要时让模型用 `run_command` 显式执行检查。
-- **编辑后检查**：`WithLinter` 为文件返回检查命令；命令非零退出时撤销本次写入（新建的文件被删除），检查输出以 `tools.Rejected` 交给模型。
+- **编辑后检查**：`WithLinter` 为文件返回检查命令；命令非零退出时撤销本次写入（新建的文件被删除），检查输出以 `tools.Rejected` 交给模型。撤销只在文件仍是本次写入的内容时进行：linter 运行期间文件被改动（外部进程写入，或 linter 自行改写）时不覆盖，保留现状并告诉模型“未撤销”，改动记录与 `Revert` 不受影响。linter 会改写文件、且失败时要一并撤销的宿主用 `WithLinterRewrites`，它无条件恢复写入前的内容，会覆盖 linter 运行期间其他写入者的改动。
 - **结果分类**：参数不合法是参数错误（开启 `ReturnArgumentErrors` 时交还模型）；文件不存在、无权限、未读先改、读后被改、`old_string` 找不到或不唯一、git 非零退出以 `tools.Rejected` 交给模型；只有 I/O 失败、命令无法启动、调用方 ctx 结束才返回 error 中止运行。
 - **命令结果**：`run_command` 的非零退出码和超时都是正常结果（`exit_code`、`timed_out`）；命令结束后遗留的后台进程被结束，不能用它启动常驻服务。输出超过上限时保留首尾各一半。命令工具与写入类工具（可能运行 linter）向 Dispatcher 声明比命令超时多 10 秒的时限。
 - **文件限制**：大于 10MB 或前 8000 字节含 NUL 的文件不作为文本处理；`glob`/`grep` 跳过 `.git` 目录和符号链接文件。
