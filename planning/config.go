@@ -22,6 +22,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 		{"MaxReplans", &cfg.MaxReplans, 3},
 		{"MaxTaskAttempts", &cfg.MaxTaskAttempts, 3},
 		{"MaxGoalRounds", &cfg.MaxGoalRounds, 4},
+		{"MaxPlanRounds", &cfg.MaxPlanRounds, 4},
 		{"MaxArtifactBytes", &cfg.MaxArtifactBytes, 65536},
 		{"MaxArtifactTotalBytes", &cfg.MaxArtifactTotalBytes, 1048576},
 		{"MaxStateBytes", &cfg.MaxStateBytes, 8388608},
@@ -36,7 +37,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 
 	// 先从可用步数扣除各项额度，再计算最终公式，避免中间结果溢出。
 	remaining := (math.MaxInt - 12) / 4
-	for _, count := range []int{cfg.MaxGoalRounds, cfg.MaxWaves, cfg.MaxReplans} {
+	for _, count := range []int{cfg.MaxGoalRounds, cfg.MaxPlanRounds, cfg.MaxWaves, cfg.MaxReplans} {
 		if count > remaining {
 			return Config{}, configError("工作流步数上限超出int范围")
 		}
@@ -71,7 +72,7 @@ func NormalizeConfig(cfg Config) (Config, error) {
 
 // maxSteps 仅用于已通过 NormalizeConfig 校验的配置。
 func (cfg Config) maxSteps() int {
-	return 12 + 4*cfg.MaxGoalRounds + 4*cfg.MaxWaves + 4*cfg.MaxReplans
+	return 12 + 4*cfg.MaxGoalRounds + 4*cfg.MaxPlanRounds + 4*cfg.MaxWaves + 4*cfg.MaxReplans
 }
 
 func validateMemberConfig(member Member) error {
@@ -99,6 +100,9 @@ func validateMemberConfig(member Member) error {
 		}
 		seen[claim.Key] = struct{}{}
 		hasWrite = hasWrite || claim.Mode == "write"
+	}
+	if member.Reworkable && member.EffectClass != "write" {
+		return configError("成员%q只读，不能声明Reworkable", member.ID)
 	}
 	if hasWrite != (member.EffectClass == "write") {
 		return configError("成员%q的资源声明与EffectClass %q不一致", member.ID, member.EffectClass)

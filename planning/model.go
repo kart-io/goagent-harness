@@ -262,6 +262,28 @@ type Assignment struct {
 	Parameters     []GoalParameter `json:"parameters"`
 	Output         OutputProfile   `json:"output"`
 	Claims         []ResourceClaim `json:"claims"`
+	// Reworkable reports that a reviewer may ask for one more attempt of this
+	// write task; it is frozen from the trusted member at allocation.
+	Reworkable bool `json:"reworkable"`
+	// ReviewNotes carry bounded findings of the previous attempt's retry review.
+	// They are model-written text: treat them as untrusted hints.
+	ReviewNotes []ReviewNote `json:"review_notes"`
+}
+
+// ReviewNote is one bounded finding of a retry review shown to the next attempt.
+type ReviewNote struct {
+	Category    string `json:"category"`
+	Severity    string `json:"severity"`
+	CriterionID string `json:"criterion_id"`
+	Location    string `json:"location"`
+	Reason      string `json:"reason"`
+}
+
+// PlanApproval identifies the plan revision a host confirmed.
+type PlanApproval struct {
+	GoalDigest string `json:"goal_digest"`
+	Revision   int    `json:"revision"`
+	PlanDigest string `json:"plan_digest"`
 }
 
 // Wave contains the assignments committed together for execution.
@@ -308,6 +330,8 @@ type State struct {
 	Wave                *Wave           `json:"wave"`
 	WaveResults         []TaskResult    `json:"wave_results"`
 	WriteFreeze         *WriteFreeze    `json:"write_freeze"`
+	PlanRounds          int             `json:"plan_rounds"`
+	PlanApproval        *PlanApproval   `json:"plan_approval"`
 	Replans             int             `json:"replans"`
 	Waves               int             `json:"waves"`
 	NextTaskID          int             `json:"next_task_id"`
@@ -450,6 +474,7 @@ func (value Assignment) clone() Assignment {
 	value.GoalInputs = cloneSlice(value.GoalInputs, SourceInput.clone)
 	value.Parameters = slices.Clone(value.Parameters)
 	value.Claims = slices.Clone(value.Claims)
+	value.ReviewNotes = slices.Clone(value.ReviewNotes)
 	return value
 }
 
@@ -483,6 +508,10 @@ func (value State) Clone() State {
 	value.WaveResults = cloneSlice(value.WaveResults, TaskResult.clone)
 	value.WriteFreeze = clonePointer(value.WriteFreeze, WriteFreeze.clone)
 	value.Outcome = clonePointer(value.Outcome, Outcome.clone)
+	if value.PlanApproval != nil {
+		approval := *value.PlanApproval
+		value.PlanApproval = &approval
+	}
 	return value
 }
 

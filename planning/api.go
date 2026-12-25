@@ -41,6 +41,10 @@ type Member struct {
 	Role         string          `json:"role"`
 	Description  string          `json:"description"`
 	Capabilities []string        `json:"capabilities"`
+	// Reworkable lets a write member's task run once more after its reviewer
+	// asks for a retry, with the review findings attached to the new attempt.
+	// Only write members may set it; read-only tasks already retry.
+	Reworkable bool `json:"reworkable"`
 }
 
 // Config sets planning bounds and the trusted member directory.
@@ -56,7 +60,12 @@ type Config struct {
 	MaxStateBytes          int      `json:"max_state_bytes"`
 	MaxGoalRounds          int      `json:"max_goal_rounds"`
 	RequiredGoalParameters []string `json:"required_goal_parameters"`
-	Members                []Member `json:"members"`
+	// ConfirmPlan makes every committed plan revision wait for a host answer
+	// before any task runs, see the confirm_plan node.
+	ConfirmPlan bool `json:"confirm_plan"`
+	// MaxPlanRounds bounds the confirmation waits of one run; default 4.
+	MaxPlanRounds int      `json:"max_plan_rounds"`
+	Members       []Member `json:"members"`
 }
 
 // GoalResolveInput provides the request and committed clarification context for one round.

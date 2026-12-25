@@ -29,8 +29,8 @@ func checkRepair(in ReviewInput, r Review, s reviewScope) error {
 			return invalid("最终审查不能重试")
 		}
 		for _, claim := range in.Assignment.Claims {
-			if claim.Mode == "write" {
-				return invalid("写任务不能自动重试")
+			if claim.Mode == "write" && !in.Assignment.Reworkable {
+				return invalid("写任务不能自动重试：成员未声明可返工，或已用完返工次数")
 			}
 		}
 	}

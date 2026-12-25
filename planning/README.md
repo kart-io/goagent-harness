@@ -25,6 +25,18 @@ The executor receives the full frozen `GoalContext` and only selected `GoalInput
 
 `Progress(State)` is a display projection in plan order. It can show several running tasks. It is not an input to scheduling, approval or recovery.
 
+## Plan confirmation and rework
+
+`Config.ConfirmPlan` (default off) makes every committed plan revision wait before any task runs. The wait key is `plan/confirm/<n>` and its info carries `goal_digest`, `plan_revision`, `plan_digest` and the plan. Answer with exactly one of:
+
+- `{"plan_digest": d, "approved": true}`: the approval binds the goal digest, the revision and the plan digest. A changed plan invalidates it, and `select` refuses to allocate without a matching approval.
+- `{"plan_digest": d, "approved": false, "reason": "..."}`: the reason goes to the planner as `RejectionReason` and consumes one replan.
+- `{"plan_digest": d, "revision": {...PlanDraft}}`: a host-edited draft. It is validated by `AdoptPlan` like a planner draft, becomes the next revision, does not consume a replan and needs confirmation again. An invalid draft is handed back to the planner as the rejected candidate.
+
+Every replan produces a new revision and waits again. `MaxPlanRounds` (default 4) bounds the waits of one run. The graph state version is now `planning-state-v2`: finish or abandon in-flight durable runs before upgrading.
+
+A write member may declare `Member.Reworkable`. When its task's review returns `retry`, the task runs once more as a new attempt (new `AttemptKey`, same fingerprint because the task contract is unchanged) instead of stopping the run, and `Assignment.ReviewNotes` carry the previous review's findings: at most 16 notes, 256 bytes per reason, 4 KiB in total. The notes are model-written text; treat them as untrusted hints. Only the first attempt can be sent back, and it needs a remaining attempt in `MaxTaskAttempts`. Members that do not declare it keep the previous behaviour: a non-accepting review of a write task stops the run. The rework runs on whatever the first attempt left behind, so declare it only for members whose writes are safe to repeat on a partly changed workspace; pair it with `WithChangeJournal` in `tools/coding`.
+
 ## Preset members and effects
 
 `planning-members` uses `Host.PlanningMembers` and `Host.PlanningAgentFactory`; `Assembly.PlanningExecutor()` exposes the executor. `PlanningBuilderFactory` preserves the journal and leaves interrupted model resend disabled. Members inherit the parent's pre-hooks, guards, current permissions, sandbox/network ceiling and environment restrictions.
