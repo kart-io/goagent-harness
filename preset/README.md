@@ -244,7 +244,8 @@ presets:
   - 实例在分配时崩溃：Provider 实现 `sandbox.InstanceFinder` 时按 Scope 查回；没有实现时子工作失败（`sandbox_unknown`），不会再分配一个，这条释放进入 `Manager.Problems` 由宿主处理。`Create` 返回错误但没有声明 `sandbox.ErrNotCreated` 时同样按结果未知处理：响应可能只是丢了。
   - `Build` 时托管沙箱用占位环境校验，`CheckPolicy` 推迟到每次运行：后端不满足策略时子工作失败，`Build` 不报错。
   - 前台子 Agent 位于后台链路中时保留日志，审批等待能穿到外层续跑；宿主自定义 `RunAgent` 时须在有日志时启用持久范围，并按需要开启 `WithInterruptedModelResend`，可参考 `BuilderRunner`。
-- 子 Agent 不写持久日志：父 Agent 的日志记录整次委派，中断的委派按父调用的策略整体重跑。
+- 子 Agent 不写持久日志：父 Agent 的日志记录整次委派，中断的委派按父调用的策略整体重跑，子级已完成的步骤不复用。长时间的委派请用后台模式，它的子工作单独持久、重启后续跑。
+  - 后台审批的 `Approval.Args` 超过 4 KiB 时只展示前缀（`ArgsTruncated` 为真），`ArgsBytes` 与 `ArgsDigest`（SHA-256）描述完整参数。没有看到全文就不要批准大参数的写操作：宿主应从自己的记录中取出该调用的参数，按 `ArgsDigest` 核对后再答复，核对不了就答复 `ApprovalDeny`。
 
 ## 计划模式
 

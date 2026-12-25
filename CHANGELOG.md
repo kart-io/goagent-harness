@@ -2,6 +2,7 @@
 
 ## 未发布
 
+- 后台审批的 `preset.Approval` 新增 `ArgsBytes` 与 `ArgsDigest`（完整参数的长度与 SHA-256），参数被截断时宿主可据此核对全文（审计 H-12）；文档写明前台委派中断后整体重跑、长任务用后台（审计 H-11）。
 - **破坏性**：`planning` 的图状态版本升到 `planning-state-v2`，`Config` 新增 `ConfirmPlan`、`MaxPlanRounds`（影响策略摘要），`State` 新增 `PlanRounds`、`PlanApproval`。**升级前须跑完或放弃全部在途的持久规划运行。**
 - 新增可选的计划确认门（审计 H-03、H-05）：`Config.ConfirmPlan` 开启后，每个计划修订在执行前等待宿主回答 `plan/confirm/<n>`：批准（绑定目标摘要、修订号与计划摘要）、附意见拒绝（交规划器重规划）或提交修订稿（经 `AdoptPlan` 校验，不耗重规划额度，需再次确认）。`select` 在没有匹配批准时拒绝分配。默认关闭，行为不变。
 - 新增写任务返工（审计 H-04）：`Member.Reworkable`（仅写成员）与 `Assignment.Reworkable`、`Assignment.ReviewNotes`。声明后写任务的 `retry` 审查可再执行一次（新尝试，最多一次），上一次审查的问题以限长（16 条、每条原因 256 字节、合计 4 KiB）的结构化意见带入；只读任务的重试同样带上意见。未声明的写成员行为不变。
