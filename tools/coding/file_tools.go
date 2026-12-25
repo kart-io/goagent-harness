@@ -129,8 +129,10 @@ func (w *Workspace) resolveWritable(args map[string]any) (rel, reason string) {
 }
 
 // write 写入并按需运行 linter；检查失败时恢复写入前的内容（previous 为 nil 表示原先不存在）并拒绝。
+// 默认只在文件仍是本次写入的内容时恢复；内容已变则不覆盖，见 WithLinter。
 func (w *Workspace) write(ctx context.Context, resp *tools.ToolErrorResponse, rel string, content, previous []byte, result map[string]any) (*interfaces.ToolOutput, error) {
-	if _, err := w.fs.WriteFile(ctx, rel, content, env.WriteIntent{}); err != nil {
+	written, err := w.fs.WriteFile(ctx, rel, content, env.WriteIntent{})
+	if err != nil {
 		return fileError(resp, rel, err)
 	}
 	argv := []string(nil)
@@ -144,24 +146,61 @@ func (w *Workspace) write(ctx context.Context, resp *tools.ToolErrorResponse, re
 	if err == nil && r.exitCode == 0 && !r.timedOut {
 		return resp.Success(result, nil)
 	}
-	// 撤销绕过先读后改：linter 可能已改过文件，按版本条件写回会失败。
-	var undo error
-	if previous == nil {
-		if undo = w.cp.Remove(ctx, rel); errors.Is(undo, fs.ErrNotExist) {
-			undo = nil
-		}
-		w.fs.Forget(rel)
-	} else if _, undo = w.cp.WriteFile(ctx, rel, previous, env.WriteIntent{}); undo == nil {
-		// 恢复后的内容就是模型读过的内容，重新记录版本，模型可直接继续编辑。
-		_, _, undo = w.fs.ReadFile(ctx, rel)
+	failure := fmt.Sprintf("the linter failed (exit code %d):\n%s", r.exitCode, strings.TrimSpace(r.output))
+	if err != nil {
+		failure = fmt.Sprintf("the linter failed to run: %v", err)
 	}
+	undone, undo := w.undoLintedWrite(ctx, rel, written, previous)
 	if undo != nil {
 		return resp.ExecutionError("failed to undo an edit rejected by the linter", nil, undo)
 	}
-	if err != nil {
-		return tools.Rejected(fmt.Sprintf("the edit to %s was undone because the linter failed to run: %v", rel, err), nil), nil
+	if !undone {
+		return tools.Rejected(fmt.Sprintf("%s: %s\nthe edit to %s was NOT undone because the file changed after it was written (by the linter or another writer); re-read it before editing again", rel, failure, rel), nil), nil
 	}
-	return tools.Rejected(fmt.Sprintf("the edit to %s was undone because the linter failed (exit code %d):\n%s", rel, r.exitCode, strings.TrimSpace(r.output)), nil), nil
+	return tools.Rejected(fmt.Sprintf("the edit to %s was undone because %s", rel, failure), nil), nil
+}
+
+// undoLintedWrite 撤销一次被 linter 拒绝的写入，报告是否已撤销。written 是写入后的版本。
+// 默认只在文件仍是该版本时恢复：条件写回由文件系统相对其协调协议的写者原子完成，
+// 版本已变（含文件被外部删除）则不覆盖。WithLinterRewrites 下无条件恢复。
+// 原先不存在的文件没有条件删除，版本检查与删除之间的极小窗口内的外部写入仍可能被删。
+func (w *Workspace) undoLintedWrite(ctx context.Context, rel string, written env.Version, previous []byte) (bool, error) {
+	if !w.linterRewrites {
+		_, ver, err := w.cp.ReadFile(ctx, rel)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			if previous != nil {
+				return false, nil
+			}
+			w.fs.Forget(rel)
+			return true, nil
+		case err != nil:
+			return false, err
+		case ver != written:
+			return false, nil
+		}
+	}
+	if previous == nil {
+		err := w.cp.Remove(ctx, rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = nil
+		}
+		w.fs.Forget(rel)
+		return err == nil, err
+	}
+	intent := env.WriteIntent{}
+	if !w.linterRewrites {
+		intent.IfVersion = written
+	}
+	if _, err := w.cp.WriteFile(ctx, rel, previous, intent); err != nil {
+		if errors.Is(err, env.ErrStale) {
+			return false, nil
+		}
+		return false, err
+	}
+	// 恢复后的内容就是模型读过的内容，重新记录版本，模型可直接继续编辑。
+	_, _, err := w.fs.ReadFile(ctx, rel)
+	return err == nil, err
 }
 
 func newWriteFileTool(w *Workspace) interfaces.Tool {
