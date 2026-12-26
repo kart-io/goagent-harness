@@ -53,7 +53,11 @@ func newPlanningAgent(cfg AgentConfig, name, instruction string) (*planningAgent
 	if err = registry.Register(tool); err != nil {
 		return nil, err
 	}
-	dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{})
+	// 规划与审查角色只产出候选，工厂须只提供只读工具（宿主义务）；显式声明只读，
+	// 否则带记忆污点的运行会因“非只读工具需审批”而在没有审批人时被拒绝。
+	dispatcher, err := tools.NewDispatcher(registry, tools.DispatchConfig{
+		MetadataOverrides: map[string]tools.MetadataOverride{name: {Danger: interfaces.DangerLow, ReadOnly: true}},
+	})
 	if err != nil {
 		return nil, err
 	}

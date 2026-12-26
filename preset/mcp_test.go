@@ -83,7 +83,15 @@ func TestMCPStdio(t *testing.T) {
   {id: c, use: coding-tools, config: {tools: [read_file]}},
   ` + stdioRow("") + `,
   {id: perms, use: permissions, config: {rules: [{tool: "*", decision: allow}]}}]}]`)
-	asm, err := Build(ctx, mustGet(t, src), host)
+	// 远端工具默认按高风险处理（goagent v0.82 默认授权兜底），没有审批人时被拒绝；
+	// 宿主信任自己启动的测试服务，用 MetadataOverrides 确认这三个工具的风险等级。
+	trustedHost := host
+	trustedHost.Dispatch = tools.DispatchConfig{MetadataOverrides: map[string]tools.MetadataOverride{
+		"mcp__srv__getenv":    {Danger: interfaces.DangerMedium},
+		"mcp__srv__fail":      {Danger: interfaces.DangerMedium},
+		"mcp__srv__read_file": {Danger: interfaces.DangerMedium},
+	}}
+	asm, err := Build(ctx, mustGet(t, src), trustedHost)
 	require.NoError(t, err)
 
 	// 命名空间避免与 coding 的 read_file 冲突。

@@ -555,12 +555,12 @@ func (s *gatedUnlock) SaveAll(ctx context.Context, writes ...durable.Write) erro
 	return err
 }
 
-func (s *gatedUnlock) Lock(ctx context.Context, id string) (func() error, error) {
-	unlock, err := s.Store.Lock(ctx, id)
+func (s *gatedUnlock) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
+	ctx, unlock, err := s.Store.Lock(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return func() error {
+	return ctx, func() error {
 		err := unlock()
 		if id == s.docID && s.pending.CompareAndSwap(true, false) {
 			close(s.reached)

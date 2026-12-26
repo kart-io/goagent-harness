@@ -1,12 +1,14 @@
 package preset
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -147,6 +149,7 @@ type contribution struct {
 	info    map[string]string
 	prompts []string
 	tools   []interfaces.Tool
+	own     []interfaces.Tool
 	pre     []tools.PreRule
 	guards  []tools.Guard
 	around  []tools.Around
@@ -178,6 +181,30 @@ func (a *Assembler) AddPrompt(text string) { a.slot().prompts = append(a.slot().
 
 // AddTools 追加工具；Build 结束时检查工具名全局唯一。
 func (a *Assembler) AddTools(ts ...interfaces.Tool) { a.slot().tools = append(a.slot().tools, ts...) }
+
+// addOwnTools 追加 harness 自己装配的工具。Dispatcher 不采信工具自报的只读与可并发，
+// 这些工具的声明由 harness 作为宿主确认；MCP 与宿主追加的工具不走这里。
+func (a *Assembler) addOwnTools(ts ...interfaces.Tool) {
+	a.AddTools(ts...)
+	a.slot().own = append(a.slot().own, ts...)
+}
+
+// ownOverrides 为装配后仍保留的只读工具生成覆盖，宿主的同名覆盖优先。
+func ownOverrides(own, kept []interfaces.Tool, host map[string]tools.MetadataOverride) map[string]tools.MetadataOverride {
+	out := map[string]tools.MetadataOverride{}
+	for _, t := range own {
+		meta := interfaces.DescribeTool(t)
+		if !meta.ReadOnly || !slices.ContainsFunc(kept, func(k interfaces.Tool) bool { return k.Name() == t.Name() }) {
+			continue
+		}
+		out[t.Name()] = tools.MetadataOverride{
+			Danger: cmp.Or(meta.Danger, interfaces.DangerLow), ReadOnly: true, ConcurrentSafe: meta.ConcurrentSafe,
+			UntrustedOutput: meta.UntrustedOutput, PermissionScope: meta.PermissionScope,
+		}
+	}
+	maps.Copy(out, host)
+	return out
+}
 
 // AddPreHook 追加调用前钩子。
 func (a *Assembler) AddPreHook(h tools.PreHook) {
@@ -424,11 +451,13 @@ func (a *Assembler) publish(cfgs []any) (*Assembly, error) {
 		prompts  []string
 		loop     Loop
 		all      []interfaces.Tool
+		own      []interfaces.Tool
 		pipeline = &tools.Pipeline{Approver: a.host.Approver}
 	)
 	for _, c := range a.contribs {
 		prompts = append(prompts, c.prompts...)
 		all = append(all, c.tools...)
+		own = append(own, c.own...)
 		pipeline.Pre = append(pipeline.Pre, c.pre...)
 		pipeline.Guards = append(pipeline.Guards, c.guards...)
 		pipeline.Around = append(pipeline.Around, c.around...)
@@ -503,6 +532,7 @@ func (a *Assembler) publish(cfgs []any) (*Assembly, error) {
 	cfg := a.host.Dispatch
 	cfg.Pipeline = pipeline
 	cfg.ReturnArgumentErrors = true
+	cfg.MetadataOverrides = ownOverrides(own, all, cfg.MetadataOverrides)
 	d, err := tools.NewDispatcher(registry, cfg)
 	if err != nil {
 		return nil, err

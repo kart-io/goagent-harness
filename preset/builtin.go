@@ -279,7 +279,7 @@ var codingToolsSpec = Spec[CodingToolsConfig]{
 				}
 			}
 		}
-		a.AddTools(out...)
+		a.addOwnTools(out...)
 		return nil
 	},
 }
@@ -407,7 +407,7 @@ var spillSpec = Spec[SpillConfig]{
 		// 清理是尽力而为，失败不影响本次运行。
 		_ = store.Prune(c.Retention)
 		a.AddPostHook(store.Hook())
-		a.AddTools(store.ReadTool())
+		a.addOwnTools(store.ReadTool())
 		a.AddRules([]policy.Rule{{Tool: constants.ToolReadSpill, Decision: policy.Allow}}, nil, false)
 		return nil
 	},

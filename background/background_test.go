@@ -635,7 +635,7 @@ type pausedExpiryStore struct {
 	once    sync.Once
 }
 
-func (s *pausedExpiryStore) Lock(ctx context.Context, id string) (func() error, error) {
+func (s *pausedExpiryStore) Lock(ctx context.Context, id string) (context.Context, func() error, error) {
 	if ctx.Value(expiryLockKey{}) != nil {
 		s.once.Do(func() { close(s.entered); <-s.release })
 	}

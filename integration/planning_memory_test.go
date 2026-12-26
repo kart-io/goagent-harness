@@ -22,7 +22,6 @@ import (
 	"github.com/kart-io/goagent/core/budget"
 	"github.com/kart-io/goagent/core/durable"
 	"github.com/kart-io/goagent/core/session"
-	agentErrors "github.com/kart-io/goagent/errors"
 	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/memory"
 	"github.com/kart-io/goagent/store"
@@ -65,7 +64,7 @@ func TestMemoryV4UpgradesLegacyStateAndRejectsLegacySessionLog(t *testing.T) {
 			scope := fs.Scope("memory:" + store.NamespaceKey([]string{"t1", "alice"}) + "#0")
 			for _, f := range []struct{ file, id, prefix string }{{"head", "memory/head", "memory-head/"}, {"base", "memory/base/0", "memory-state-blob/"}} {
 				data := coreFixture(t, "memory/testdata/state-v"+version+"/"+f.file+".json")
-				unlock, err := scope.Lock(ctx, f.id)
+				_, unlock, err := scope.Lock(ctx, f.id)
 				require.NoError(t, err)
 				err = scope.Save(ctx, f.id, &durable.Snapshot{RunID: f.id, Plan: "memory", Version: f.prefix + version, Data: data})
 				require.NoError(t, unlock())
@@ -123,12 +122,13 @@ func TestMemoryV4UpgradesLegacyStateAndRejectsLegacySessionLog(t *testing.T) {
 			req, err := json.Marshal(client.Requests()[0].Messages)
 			require.NoError(t, err)
 			require.Contains(t, string(req), "美式咖啡")
-			for _, id := range []string{"memory/use/0", "model/answer/0"} {
+			for _, id := range []string{"memory/use/0", "model/turn/0"} {
 				_, err := journal.Load(ctx, op(id))
 				require.NoError(t, err)
 			}
 			err = run(log, hiddenRecall{journal, op("memory/recall")}, client, 0)
-			require.True(t, agentErrors.IsKind(err, agentErrors.KindInvalidInput), "%v", err)
+			// 纯对话并入统一执行循环（K-01）后，召回记录缺失表现为只读重放缺少已完成记录，同样在请求模型之前拒绝。
+			require.ErrorIs(t, err, durable.ErrReplayOnly)
 			require.Len(t, client.Requests(), 1)
 		})
 	}

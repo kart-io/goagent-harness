@@ -119,7 +119,7 @@ func TestCommitIsAtomicWithDecision(t *testing.T) {
 	store := newStore(t, t.TempDir())
 	var c counter
 	queue := newQueue(t, testConfig(store, map[string]Kind{"send": {Run: c.run}}))
-	unlock, err := store.Lock(ctx, "decision")
+	_, unlock, err := store.Lock(ctx, "decision")
 	require.NoError(t, err)
 	decision := durable.Write{ID: "decision", Snapshot: &durable.Snapshot{Version: "v", RunID: "decision", Data: json.RawMessage(`{}`)}}
 	require.NoError(t, queue.Commit(ctx, []durable.Write{decision}, effect("send", "a", "")))
@@ -131,7 +131,7 @@ func TestCommitIsAtomicWithDecision(t *testing.T) {
 	// 写入失败时决定和待办都不可见。
 	boom := errors.New("disk full")
 	failing := newQueue(t, testConfig(failSaveAll{Store: store, err: boom}, map[string]Kind{"send": {Run: c.run}}))
-	unlock, err = store.Lock(ctx, "other")
+	_, unlock, err = store.Lock(ctx, "other")
 	require.NoError(t, err)
 	defer func() { _ = unlock() }()
 	err = failing.Commit(ctx, []durable.Write{{ID: "other", Snapshot: decision.Snapshot}}, effect("send", "b", ""))
