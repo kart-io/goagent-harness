@@ -61,7 +61,7 @@ type supervisorRig struct {
 
 func newSupervisorRig(t *testing.T) *supervisorRig {
 	t.Helper()
-	for _, tool := range []string{"sh", "setsid", "flock", "mkfifo", "head"} {
+	for _, tool := range []string{"sh", "setsid", "flock", "mkfifo", "head", "wc"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("需要 %s", tool)
 		}
@@ -218,7 +218,64 @@ func TestSupervisorCapsOutputWithoutKillingCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 3, res.ExitCode)
 	require.Len(t, res.Output, 1000)
+	require.True(t, res.Truncated)
 	require.Equal(t, 1, r.effects(), "输出超限不影响命令")
+}
+
+func TestSupervisorExactOutputIsNotTruncated(t *testing.T) {
+	r := newSupervisorRig(t)
+	c := r.command("k", "printf 一二")
+	c.MaxOutput = len("一二")
+	res, err := r.s.RunKeyed(context.Background(), c, Policy{})
+	require.NoError(t, err)
+	require.Equal(t, "一二", string(res.Output))
+	require.False(t, res.Truncated)
+}
+
+func TestSupervisorRejectsMissingTimeout(t *testing.T) {
+	e := &localPolicyExecutor{dir: t.TempDir()}
+	s := &CommandSupervisor{Exec: e}
+	_, err := s.RunKeyed(context.Background(), KeyedCommand{Key: "k", Command: env.Command{Argv: []string{"true"}}}, Policy{})
+	require.ErrorContains(t, err, "positive timeout")
+	require.Zero(t, e.calls.Load())
+}
+
+// setsid 的后代不在命令的进程组里，还拿着输出端。命令已经成功，不能等它，更不能因此报超时。
+func TestSupervisorDetachedDescendantDoesNotHoldResult(t *testing.T) {
+	r := newSupervisorRig(t)
+	child := filepath.Join(r.exec.dir, "child-pid")
+	t.Cleanup(func() { _ = exec.Command("sh", "-c", "kill -KILL $(cat "+shellQuote(child)+")").Run() })
+	detach := "setsid sh -c 'echo $$ > " + child + "; exec sleep 60' & while [ ! -s " + shellQuote(child) + " ]; do sleep 0.02; done; "
+
+	c := r.command("done", detach+"echo 完成")
+	c.Timeout = 20 * time.Second
+	begin := time.Now()
+	res, err := r.s.RunKeyed(context.Background(), c, Policy{})
+	require.NoError(t, err)
+	require.False(t, res.TimedOut)
+	require.Zero(t, res.ExitCode)
+	require.Equal(t, "完成\n", string(res.Output), "缓冲里的输出不能丢")
+	require.Less(t, time.Since(begin), 10*time.Second)
+
+	require.NoError(t, exec.Command("sh", "-c", "kill -KILL $(cat "+shellQuote(child)+"); rm "+shellQuote(child)).Run())
+	c = r.command("timeout", detach+"echo 开始; sleep 60")
+	c.Timeout = time.Second
+	begin = time.Now()
+	res, err = r.s.RunKeyed(context.Background(), c, Policy{})
+	require.NoError(t, err)
+	require.True(t, res.TimedOut)
+	require.Equal(t, "开始\n", string(res.Output))
+	require.Less(t, time.Since(begin), 15*time.Second)
+}
+
+// 监管进程在启动命令之前就没了：没有 pid 也没有结果，不能报告已取消。
+func TestSupervisorCancelReportsUnconfirmed(t *testing.T) {
+	r := newSupervisorRig(t)
+	r.s.RequestTimeout = 10 * time.Second
+	require.NoError(t, os.MkdirAll(r.s.stateDir("k"), 0o700))
+	started, err := r.s.CancelKeyed(context.Background(), "k", Policy{})
+	require.ErrorIs(t, err, ErrUnconfirmed)
+	require.False(t, started)
 }
 
 func TestSupervisorCancel(t *testing.T) {

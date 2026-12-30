@@ -20,6 +20,8 @@ const (
 	runnerPrefix     = "sandbox-runner: "
 	runnerDenied     = runnerPrefix + "denied: "
 	runnerTimedOut   = runnerPrefix + "timed out\n"
+	// maxRunnerOutput 不能超过 sandbox.Executor 自己的上限。
+	maxRunnerOutput = 4 << 20
 )
 
 // runnerConfig 是宿主传给远端辅助程序的完整策略。
@@ -29,6 +31,15 @@ type runnerConfig struct {
 	Network   sandbox.Network `json:"network"`
 	Dir       string          `json:"dir,omitempty"`
 	Timeout   time.Duration   `json:"timeout,omitempty"`
+	MaxOutput int             `json:"max_output,omitempty"`
+}
+
+// capOutput 还原 sandbox-runner 的截断：它在输出超限时多写一个字节，所以命令的内容伪造不了这个标记。
+func capOutput(output []byte, limit int) ([]byte, bool) {
+	if len(output) <= limit {
+		return output, false
+	}
+	return output[:limit:limit], true
 }
 
 func (c runnerConfig) executor() *sandbox.Executor {
@@ -71,7 +82,16 @@ func RunnerMain(args []string, stdout, stderr io.Writer) int {
 		defer cancel()
 	}
 	res, err := c.executor().Run(ctx, env.Command{Argv: args[2:], Dir: c.Dir})
-	_, _ = stdout.Write(res.Output)
+	output, truncated := res.Output, res.Truncated
+	if c.MaxOutput > 0 {
+		var capped bool
+		output, capped = capOutput(output, c.MaxOutput)
+		truncated = truncated || capped
+	}
+	_, _ = stdout.Write(output)
+	if truncated {
+		_, _ = io.WriteString(stdout, "\n")
+	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		_, _ = io.WriteString(stdout, runnerTimedOut)

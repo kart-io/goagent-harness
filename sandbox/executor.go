@@ -255,7 +255,8 @@ func (e *Executor) probeRunner(ctx context.Context, p Policy) (Report, error) {
 		}
 	}
 	r.Enforcement = "full"
-	if e.Runner == RunnerLandlock && landlockABI() < landlockFullABI {
+	// Landlock 没有 chmod、chown、utime 这类元数据操作的访问权，命令能改工作区外自己拥有的文件的权限和时间。
+	if e.Runner == RunnerLandlock {
 		r.Enforcement = "partial"
 	}
 	switch p.Mode {
@@ -458,7 +459,8 @@ func (e *Executor) runOnce(ctx context.Context, p Policy, c env.Command) (env.Re
 	cmd.WaitDelay = time.Second
 	isolate(cmd)
 	defer func() { _ = kill(cmd) }()
-	out := &boundedBuffer{}
+	// 启动标记不属于命令输出，不占上限。
+	out := &boundedBuffer{limit: maxCommandOutput + len(startMarker)}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	var err error
@@ -469,7 +471,7 @@ func (e *Executor) runOnce(ctx context.Context, p Policy, c env.Command) (env.Re
 	} else {
 		err = cmd.Run()
 	}
-	res := env.Result{Output: out.bytes()}
+	res := env.Result{Output: out.bytes(), Truncated: out.truncated()}
 	started := true
 	if startMarker != nil {
 		res.Output, started = removeCommandStart(res.Output, startMarker)
@@ -520,22 +522,35 @@ func createDockerContainer(ctx context.Context, image string, args []string) ([]
 	}
 }
 
+// maxCommandOutput 是保留的输出字节数，超出的部分丢弃并标记 Truncated，命令不受影响。
+const maxCommandOutput = 4 << 20
+
 type boundedBuffer struct {
-	mu sync.Mutex
-	b  []byte
+	limit int
+
+	mu      sync.Mutex
+	b       []byte
+	dropped bool
 }
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := len(p)
-	remaining := (4 << 20) - len(b.b)
-	if len(p) > remaining {
+	if remaining := b.limit - len(b.b); len(p) > remaining {
 		p = p[:remaining]
+		b.dropped = true
 	}
 	b.b = append(b.b, p...)
 	return n, nil
 }
+
+func (b *boundedBuffer) truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.dropped
+}
+
 func (b *boundedBuffer) bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()

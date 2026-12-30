@@ -400,8 +400,12 @@ func TestSSHFileSystemBoundary(t *testing.T) {
 		require.ErrorIs(t, err, env.ErrOutsideWorkspace, p)
 		_, _, err = fsys.ReadFile(ctx, p)
 		require.ErrorIs(t, err, env.ErrOutsideWorkspace, p)
-		require.ErrorIs(t, fsys.Remove(ctx, p), env.ErrOutsideWorkspace, p)
+		if p != "dangling" {
+			require.ErrorIs(t, fsys.Remove(ctx, p), env.ErrOutsideWorkspace, p)
+		}
 	}
+	// 删除的是链接本身，与 LocalFS 一致。
+	require.NoError(t, fsys.Remove(ctx, "dangling"))
 	_, code := f.sh(t, "test -f /home/agent/victim && test ! -e /home/agent/new && test ! -s /home/agent/victim")
 	require.Zero(t, code)
 	// 工作区内的链接照常可用。

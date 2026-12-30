@@ -93,9 +93,9 @@ type KeyedCommand struct {
 	// Key 是这次调用的稳定身份，同键只启动一次。
 	Key     string
 	Command env.Command
-	// Timeout 由沙箱内部执行：宿主可能已经不在。
+	// Timeout 由沙箱内部执行：宿主可能已经不在。启动命令时必须大于 0，只附着时不用。
 	Timeout time.Duration
-	// MaxOutput 限制保留的输出字节数，超出不影响命令；0 表示默认值。
+	// MaxOutput 限制保留的输出字节数，超出不影响命令，结果标记 Truncated；0 表示默认值。
 	MaxOutput int
 	// AttachOnly 只附着不启动，查不到时返回 ErrCommandLost。
 	AttachOnly bool
@@ -108,7 +108,8 @@ type KeyedResult struct {
 }
 
 // KeyedExecutor 可选，让命令在宿主进程停止后继续运行，重启后取回结果。RunKeyed 的 ctx 结束时只断开、不终止命令；
-// Environment.Close 也不能终止它们，Destroy 才会。CancelKeyed 终止命令，started 报告这个键是否启动过。
+// Environment.Close 也不能终止它们，Destroy 才会。CancelKeyed 终止命令，started 报告这个键是否启动过；
+// 无法确认命令已停止时返回错误。
 // 没有原生能力的后端可以用 CommandSupervisor。
 type KeyedExecutor interface {
 	RunKeyed(context.Context, KeyedCommand, Policy) (KeyedResult, error)

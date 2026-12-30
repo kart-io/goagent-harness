@@ -10,6 +10,23 @@
 - 修复 `tools/coding`：写入后、linter 运行期间崩溃时改动没有进入 `ChangeJournal`，重启后结束前验证会漏掉它。现在写入前先记录。
 - 修复 `sandbox/sshsandbox`：等待打开 SSH 会话时取消，随后才打开的会话没有关闭，一直占用远端的 `MaxSessions`，累积后同一连接再也开不出会话。现在关闭它，之后才归还并发名额。
 - 修复 `eval/swebench`：官方镜像中文件名含中文等非 ASCII 字符的未跟踪文件会混进补丁，导致补丁应用失败；`-verify test` 的检查脚本在 macOS 自带的 bash 3.2 上语法错误，检查必然失败。
+- 修复 `sandbox/sshsandbox` 的文件边界与写入。`sandbox-runner` 的配置有新增字段，**升级时要在远端重新安装它并更新 `RunnerSHA256`**：
+  - 路径中含换行时可以读、写、删实例目录外的文件。
+  - 写入途中取消或断线，会用收到的一部分内容覆盖原文件。现在核对长度后才替换，原文件不变。
+  - 经过指向 `.git` 的链接可以改写受保护的内容；`Resolve` 现在与 `LocalFS` 一致，返回真实路径。
+  - 读 FIFO 会一直卡住并占用会话；读取没有大小上限。现在拒绝非普通文件，单个文件最多 256 MiB。
+  - 写入目录误报成功，写入链接会把链接换成普通文件。现在前者报错，后者写入目标；`Remove` 删除链接本身。
+  - 有不可读的子目录时 `Walk` 整个失败；顺序与 `fs.SkipDir` 的语义现在与 `LocalFS` 一致。
+  - 一次卡住的拨号会让其他调用无法取消，`Close` 也要等它。
+  - 新增 `Config.HostKeyAlgorithms`：known_hosts 只记了主机的部分密钥时用来限定协商的算法。
+- 修复 `sandbox` 按键执行（`CommandSupervisor` 与 SSH）：
+  - 命令已成功但留下 `setsid` 后台进程时，要等到超时并误报 `TimedOut`；超时后也收不到结果。现在命令退出后最多再等一秒输出。
+  - `CancelKeyed` 在没有停掉命令时也报告成功。现在无法确认时返回 `ErrUnconfirmed`。
+  - `Timeout` 不大于 0 时直接报错，此前命令会被很快强杀。
+  - 输出写满时丢失超时标记。
+- 修复 `sandbox`、`tools/coding`：输出超过上限被截断时没有标记 `Truncated`，模型会把它当成完整输出。
+- 修复 `sandbox`：命令已回收、进程号被系统复用后，清理可能误杀无关的进程组。
+- **行为变更** `sandbox`：Landlock 的 `Report.Enforcement` 一律为 `partial`。Landlock 没有约束 `chmod`、`chown`、`utime` 的能力，命令能改工作区外自己拥有的文件的权限和时间，此前在内核 6.12 以上误报为 `full`。要求 `full` 的宿主会开始拒绝 Landlock，应改用 Bubblewrap；在这类主机上恢复旧会话可能因隔离契约变化被拒绝。
 - 测试：`sandbox/sshsandbox` 补进程内 SSH 服务端用例（会话被拒、并发上限、保活断线、握手超时）与真实 OpenSSH 的文件系统用例；`eval/swebench` 补离线流水线用例（审计 E-03）。
 - 依赖升级到 GoAgent `v0.89.1`（经 v0.83.0 至 v0.89.0），破坏性变更与迁移见 GoAgent 的变更记录。对 harness 宿主的影响：
   - **升级前先完成或取消在途的持久运行**：部分日志键与意图格式已改变，恢复旧运行可能报意图冲突，远端调用可能重新发送。
