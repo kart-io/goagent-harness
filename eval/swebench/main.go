@@ -401,12 +401,13 @@ func prepareRepo(inst Instance, ws string) error {
 	if out, err := exec.Command("docker", "run", "--rm", "-v", ws+":/out", inst.Image, "sh", "-c", "cp -a /testbed/. /out/ && chown -R "+uid+" /out").CombinedOutput(); err != nil {
 		return fmt.Errorf("复制仓库: %v %s", err, out)
 	}
-	untracked, err := exec.Command("git", "-C", ws, "ls-files", "--others", "--exclude-standard").Output()
+	// -z 输出原样的文件名；默认会把中文等非 ASCII 字符转义，写进 exclude 后匹配不到。
+	untracked, err := exec.Command("git", "-C", ws, "ls-files", "-z", "--others", "--exclude-standard").Output()
 	if err != nil {
 		return fmt.Errorf("git ls-files: %v", err)
 	}
 	var exclude strings.Builder
-	for _, f := range strings.Split(strings.TrimSpace(string(untracked)), "\n") {
+	for _, f := range strings.Split(string(untracked), "\x00") {
 		if f != "" {
 			exclude.WriteString("/" + f + "\n")
 		}

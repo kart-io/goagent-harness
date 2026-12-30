@@ -24,10 +24,11 @@ const systemPrompt = `你是一个严谨的编码 Agent，在 Git 仓库中修�
 
 // verifyCommands 是结束前的检查，按 -verify 选择。test 先编译全部包，再测试改动过的包。只编译时补丁常能编译却没修对；
 // 整个仓库的测试太慢，且常有与改动无关、在沙箱中本就失败的用例。改动过的文件由 verify-before-stop 作为位置参数传入。
+// case 的模式带左括号：macOS 自带的 bash 3.2 解析不了 $( ) 里没有左括号的写法。
 var verifyCommands = map[string]string{
 	"build": "go build ./...",
 	"test": `go build ./... || exit 1
-pkgs=$(for f in "$@"; do case "$f" in */testdata/*) ;; *.go) d=$(dirname "$f"); [ -d "$d" ] && echo "./$d" ;; esac; done | sort -u)
+pkgs=$(for f in "$@"; do case "$f" in (*/testdata/*) ;; (*.go) d=$(dirname "$f"); [ -d "$d" ] && echo "./$d" ;; esac; done | sort -u)
 [ -z "$pkgs" ] || go test $pkgs`,
 }
 
