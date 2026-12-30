@@ -29,6 +29,8 @@ go manager.Run(ctx)
 | 等待续跑（如审批） | `waiting`，通知所有者，不占槽位，受等待上限约束，重启后不自动重跑 |
 | 续跑后崩溃 | 输入不落盘，重新进入后回到 `waiting`，已消费的批准不会被沿用 |
 | 失败 | `failed`，只保存分类：`execution`、`panic`、`attention`、`waiting`（等待没有定位信息，无法续跑），或 `effects.FailureError` 指定的分类。错误文本不保存 |
+| 重启与续跑后的身份 | 发起时绑定的 `Principal` 与 `AuthorityScope` 存入记录（`Record.Authority`），重启和 `Resume` 时重新绑定；`Resume` 的 ctx 中的身份（如审批人）不传给子工作。与 `Run` 的 ctx 已绑定的范围冲突时，重启的子工作记为 `failed`（`authority`），`Resume` 报错并保持 `waiting` |
+| 读过不可信内容 | 来源随结果存入 `Record.Taint` 与 `Notice.Taint`，重启后并回子 Agent 的状态。`NotifyHandle` 不把这样的结果写进对话（Steer 的消息无法标记不可信），只提示用状态查询工具取回；自己投递通知的宿主须同样处理 |
 | 重启后的预算 | 从记录恢复，继续计入同一份账本。根预算须是持久的，且与 Manager 使用同一个 Store，否则 `Spawn` 报错 |
 | 子工作结束 | 资源释放与结果原子提交，等 Runner 退出后才执行，失败时退避重试，不重新执行业务 |
 | 写入时失去运行锁 | 取消全部子工作，`Run` 返回 `durable.ErrLeaseLost` |
@@ -37,4 +39,6 @@ go manager.Run(ctx)
 
 释放方法无法确认资源是否存在时返回 `ErrResourceUnknown`，这条释放进入 `Problems`，不再重试，也不重新执行业务；宿主处理后用 `ResolveProblem` 结束它。失去运行锁的旧宿主写不进结果，也就不会释放资源。
 
-Manager 不放宽权限、预算和沙箱，它们由 Runner 使用的装配决定；宿主须在关闭 Assembly 之前停止 Manager。
+权限规则与沙箱由 Runner 使用的装配决定，Manager 只保存并恢复发起时的身份、权限范围、预算与污点。污点由 `TrackTaint` 收集：`preset.Configure`（含 `BuilderRunner`）对有原生工具流的客户端已自动调用，自己构建 Agent 的 Runner 须在第一次工具调用前调用它，否则 `Record.Taint` 只含发起者当时的污点。没有 `authority` 字段的旧记录按未绑定身份运行，依赖权限范围的宿主须在升级前等后台工作结束或终止它们。
+
+宿主须在关闭 Assembly 之前停止 Manager。

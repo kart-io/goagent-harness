@@ -1,11 +1,15 @@
 package preset
 
 import (
+	"context"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/kart-io/goagent-harness/background"
 	"github.com/kart-io/goagent/builder"
+	"github.com/kart-io/goagent/core/state"
+	"github.com/kart-io/goagent/llm"
 	"github.com/kart-io/goagent/tools"
 )
 
@@ -82,6 +86,16 @@ const transientRetries = 3
 // RetryTransientHook 是 Configure 追加的暂时性失败重试钩子的名字。
 const RetryTransientHook = "preset/retry-transient"
 
+const trackTaintHook = "preset/track-taint"
+
+// trackTaint 在每次模型请求前（早于本步的工具调用）把后台子工作记录的污点并入 Agent 状态，并登记该状态供 Manager 落盘。
+func trackTaint(ctx context.Context, _ *builder.ModelRequest) error {
+	if u, ok := state.UnifiedStateFrom(ctx); ok {
+		background.TrackTaint(ctx, u)
+	}
+	return nil
+}
+
 // Configure 把装配结果写入 Spec：系统提示词、工具与循环扩展点，其余字段保持调用方的设置。
 // 编码 Agent 的会话很长，默认让模型看到可恢复的工具失败（ToolErrorFeedback），
 // 并在组件钩子之后重试暂时性的模型请求失败（RetryTransient）。
@@ -94,6 +108,10 @@ func Configure(spec builder.Spec, asm *Assembly) builder.Spec {
 	h := &spec.Hooks
 	h.PreStep = append(slices.Clone(h.PreStep), l.PreStep...)
 	h.RequestHooks = append(slices.Clone(h.RequestHooks), l.Request...)
+	// 没有原生工具流的客户端不能装 Request 钩子，也不会调用工具产生新的污点。
+	if _, ok := spec.Client.(llm.ToolStreamClient); ok && asm.trackTaint {
+		h.RequestHooks = append(h.RequestHooks, builder.HookRule[builder.RequestHook]{Spec: tools.HookSpec{Name: trackTaintHook}, Hook: trackTaint})
+	}
 	h.TurnStopping = append(slices.Clone(h.TurnStopping), l.TurnStopping...)
 	h.RequestErrorHooks = append(slices.Clone(h.RequestErrorHooks), l.RequestError...)
 	h.RequestErrorHooks = append(h.RequestErrorHooks, builder.HookRule[builder.RequestErrorHook]{

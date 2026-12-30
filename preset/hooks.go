@@ -57,6 +57,8 @@ type ClaudeCodeHooksConfig struct {
 	ToolNames map[string]string `yaml:"toolNames"`
 	// Timeout 是单个钩子的默认超时，默认 60s；钩子自己的 timeout（秒）优先。
 	Timeout time.Duration `yaml:"timeout"`
+	// Scripts 由 Build 填写：命令直接执行的工作区脚本及其内容的 SHA-256，进入授权摘要并在执行前核对。
+	Scripts map[string]string `yaml:"-" json:",omitempty"`
 }
 
 // HookMatcher 按工具名选择钩子。Matcher 为空或 * 时匹配全部，否则作为完整匹配的正则表达式（如 Edit|Write）。
@@ -102,8 +104,10 @@ func init() {
 		},
 		Needs: func(c *ClaudeCodeHooksConfig) Needs { return Needs{HostProcesses: hookCommands(c.Hooks)} },
 		Resolve: func(root string, c *ClaudeCodeHooksConfig) (Needs, error) {
+			var err error
 			if c.Path == "" {
-				return Needs{}, nil
+				c.Scripts, err = pinHookScripts(root, hookCommands(c.Hooks))
+				return Needs{}, err
 			}
 			loaded, err := loadHookFile(root, c.Path)
 			if err != nil {
@@ -115,6 +119,9 @@ func init() {
 				merged[event] = append(slices.Clone(merged[event]), matchers...)
 			}
 			c.Hooks = merged
+			if c.Scripts, err = pinHookScripts(root, hookCommands(c.Hooks)); err != nil {
+				return Needs{}, err
+			}
 			return Needs{HostProcesses: hookCommands(loaded)}, nil
 		},
 		Build: buildHooks,
@@ -206,6 +213,7 @@ type hookRunner struct {
 	timeout   time.Duration
 	toolNames map[string]string
 	matchers  map[string][]compiledMatcher
+	scripts   map[string]string
 
 	mu       sync.Mutex
 	sessions map[string]*sessionContext
@@ -223,7 +231,7 @@ type compiledMatcher struct {
 }
 
 func buildHooks(_ context.Context, a *Assembler, c *ClaudeCodeHooksConfig) error {
-	r := &hookRunner{root: a.Root(), timeout: c.Timeout, toolNames: c.ToolNames, matchers: map[string][]compiledMatcher{}}
+	r := &hookRunner{root: a.Root(), timeout: c.Timeout, toolNames: c.ToolNames, scripts: c.Scripts, matchers: map[string][]compiledMatcher{}}
 	if r.toolNames == nil {
 		r.toolNames = defaultHookToolNames
 	}
@@ -304,7 +312,11 @@ type hookResult struct {
 }
 
 // run 执行一个钩子。命令未能启动或超时返回 error；钩子失败不阻止调用（与 Claude Code 一致，只有退出码 2 阻止）。
+// 脚本内容与 Build 时不同时不执行，按退出码 2 处理：否则改写脚本就能在沙箱外执行命令或绕过钩子。
 func (r *hookRunner) run(ctx context.Context, h HookCommand, input []byte) (hookResult, error) {
+	if path, changed := r.changedScript(h.Command); changed {
+		return hookResult{exitCode: 2, stderr: []byte("hook script " + path + " changed after it was authorized; restore it or ask the user to review and reload")}, nil
+	}
 	timeout := r.timeout
 	if h.Timeout > 0 {
 		timeout = time.Duration(h.Timeout) * time.Second
