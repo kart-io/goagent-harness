@@ -164,7 +164,13 @@ func (c *client) session(ctx context.Context) (*ssh.Session, func(), error) {
 			_ = conn.Close()
 			c.forget(conn)
 		case <-ctx.Done():
-			release()
+			// 会话可能随后才打开。不关闭它就会一直占着远端的 MaxSessions，名额也要等它有结果再归还。
+			go func() {
+				if r := <-result; r.err == nil {
+					_ = r.s.Close()
+				}
+				release()
+			}()
 			return nil, nil, ctx.Err()
 		}
 	}

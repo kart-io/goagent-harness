@@ -433,6 +433,68 @@ func TestSSHFileSystemBoundary(t *testing.T) {
 	require.ErrorIs(t, err, fs.ErrNotExist)
 }
 
+// 遍历的跳过规则、缺失的路径、权限和条件写都由远端脚本与本地解析配合实现，要在真实远端上验证。
+func TestSSHFileSystemOperations(t *testing.T) {
+	f := startSSHFixture(t)
+	e, _ := f.create(t, false)
+	ctx := context.Background()
+	fsys := e.FileSystem()
+	for _, p := range []string{"甲/一.txt", "甲/二.txt", "甲乙/三.txt", "丙.txt"} {
+		_, err := fsys.WriteFile(ctx, p, []byte("内容"), env.WriteIntent{CreateIfAbsent: true})
+		require.NoError(t, err)
+	}
+	walk := func(p string, on func(string) error) ([]string, error) {
+		var seen []string
+		err := fsys.Walk(ctx, p, func(info env.Info) error {
+			seen = append(seen, info.Path)
+			return on(info.Path)
+		})
+		return seen, err
+	}
+	// 跳过“甲”不能连带跳过同前缀的“甲乙”。
+	seen, err := walk(".", func(p string) error {
+		if p == "甲" {
+			return fs.SkipDir
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{".", "甲", "甲乙", "甲乙/三.txt", "丙.txt"}, seen)
+	seen, err = walk("甲", func(string) error { return fs.SkipAll })
+	require.NoError(t, err)
+	require.Equal(t, []string{"甲"}, seen)
+	stop := errors.New("停止")
+	_, err = walk(".", func(string) error { return stop })
+	require.ErrorIs(t, err, stop)
+
+	_, err = walk("没有", func(string) error { return nil })
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	_, err = fsys.Stat(ctx, "没有")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.ErrorIs(t, fsys.Remove(ctx, "没有"), fs.ErrNotExist)
+	_, _, err = fsys.ReadFile(ctx, "甲")
+	require.Error(t, err, "目录不能当文件读")
+	require.NotErrorIs(t, err, fs.ErrNotExist)
+
+	_, err = fsys.WriteFile(ctx, "脚本.sh", []byte("#!/bin/sh\n"), env.WriteIntent{Perm: 0o750})
+	require.NoError(t, err)
+	version, err := fsys.WriteFile(ctx, "脚本.sh", []byte("#!/bin/sh\nexit 0\n"), env.WriteIntent{})
+	require.NoError(t, err)
+	info, err := fsys.Stat(ctx, "脚本.sh")
+	require.NoError(t, err)
+	require.Equal(t, fs.FileMode(0o750), info.Mode.Perm(), "覆盖时保留原权限")
+	_, err = fsys.WriteFile(ctx, "脚本.sh", nil, env.WriteIntent{CreateIfAbsent: true})
+	require.ErrorIs(t, err, env.ErrExists)
+	_, err = fsys.WriteFile(ctx, "脚本.sh", []byte("新"), env.WriteIntent{IfVersion: version})
+	require.NoError(t, err)
+	_, err = fsys.WriteFile(ctx, "脚本.sh", []byte("旧"), env.WriteIntent{IfVersion: version})
+	require.ErrorIs(t, err, env.ErrStale)
+
+	require.NoError(t, fsys.Remove(ctx, "甲"))
+	_, err = fsys.Stat(ctx, "甲/一.txt")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
 func (f *sshFixture) waitGone(t *testing.T, marker string) {
 	t.Helper()
 	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
