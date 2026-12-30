@@ -88,7 +88,7 @@ go run ./examples/sandbox-permissions -approve
 
 预期依次输出 `first: success=false`、`approved: success=true`、`last: success=false`，临时演示文件在退出时清理。
 本机沙盒主要限制文件修改和请求的网络行为，不保证宿主文件保密；它不隔离 Harness 本身、任意 Go 插件、MCP 服务或命令钩子。
-Windows native 与 Landlock 尚未实现。平台验证范围和剩余限制见 [sandbox](sandbox/README.md)，授权与恢复契约见 [permissions](permissions/README.md)。
+Windows native 尚未实现。Linux 上 Bubblewrap 不可用时回退到 Landlock，隔离更弱，一律上报 `partial`；要求绝对边界的宿主应当拒绝它。平台验证范围和剩余限制见 [sandbox](sandbox/README.md)，授权与恢复契约见 [permissions](permissions/README.md)。
 
 远端环境接入、Preset 配置、所有权/恢复及可运行案例见 [Sandbox 指南](docs/guides/SANDBOX.md)，职责边界见 [Sandbox 设计](docs/design/SANDBOX.md)。
 
