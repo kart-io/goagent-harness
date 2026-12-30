@@ -193,6 +193,18 @@ func (w *Workspace) Changes() []env.Change {
 	return out
 }
 
+// journalIntent 在写入 rel 前把它记入日志，调用方须持有 editMu。
+func (w *Workspace) journalIntent(ctx context.Context, rel string, created bool) error {
+	if w.journal == nil {
+		return nil
+	}
+	changes := w.Changes()
+	if slices.ContainsFunc(changes, func(c env.Change) bool { return c.Path == rel }) {
+		return nil
+	}
+	return w.journal.Save(ctx, append(slices.Clone(changes), env.Change{Path: rel, Created: created}))
+}
+
 // syncJournal 把当前改动清单写入日志，调用方须持有 editMu。
 func (w *Workspace) syncJournal(ctx context.Context) error {
 	if w.journal == nil {

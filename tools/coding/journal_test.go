@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kart-io/goagent/harness/env"
+	"github.com/kart-io/goagent/interfaces"
 	"github.com/stretchr/testify/require"
 )
 
@@ -97,4 +98,25 @@ func TestJournalFollowsLinterUndo(t *testing.T) {
 	loaded, err := journal.Load(context.Background())
 	require.NoError(t, err)
 	require.Empty(t, loaded)
+}
+
+// 写入已落盘、linter 运行期间崩溃（以此刻重建 Workspace 模拟）：重启后仍能看到改动。
+func TestChangeJournalRecordsBeforeLinter(t *testing.T) {
+	root := t.TempDir()
+	journal := FileChangeJournal{Path: filepath.Join(t.TempDir(), "changes.json")}
+	var afterCrash []env.Change
+	w, err := NewWorkspace(root, WithChangeJournal(journal), WithLinter(func(string) []string {
+		restarted, err := NewWorkspace(root, WithChangeJournal(journal))
+		require.NoError(t, err)
+		afterCrash = restarted.Changes()
+		return nil
+	}))
+	require.NoError(t, err)
+	for _, tool := range w.Tools() {
+		if tool.Name() == ToolWriteFile {
+			_, err = tool.Invoke(context.Background(), &interfaces.ToolInput{Args: map[string]any{"path": "主程序.go", "content": "package main\n"}})
+			require.NoError(t, err)
+		}
+	}
+	require.Equal(t, []env.Change{{Path: "主程序.go", Created: true}}, afterCrash)
 }

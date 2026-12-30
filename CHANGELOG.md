@@ -2,6 +2,12 @@
 
 ## 未发布
 
+- 修复 `background`、`preset`：后台子工作在重启或 `Resume` 后不再带有发起时绑定的 `Principal` 与 `AuthorityScope`，可以调用发起者被禁止的工具；读过的不可信内容也不再计入父 Agent 的污点，写操作因此免审批。现在二者随记录保存并恢复（`Record.Authority`、`Record.Taint`，新增 `background.TrackTaint`）。对宿主的影响：
+  - 带污点的结果不再写进 `NotifyHandle` 的通知，用状态查询工具取回；自己投递通知的宿主须检查 `Notice.Taint`。
+  - `Resume` 的 ctx 中的身份与值不再传给子工作。
+  - 升级前创建的记录没有身份，按未绑定运行；依赖权限范围的宿主须先等后台工作结束或终止它们。
+- 修复 `preset`：Claude Code 钩子授权后，Agent 改写钩子脚本即可在沙箱外执行命令。现在直接执行的工作区脚本按内容计入授权摘要，并在每次执行前核对。引用了工作区脚本的项目需要重新授权一次。
+- 修复 `tools/coding`：写入后、linter 运行期间崩溃时改动没有进入 `ChangeJournal`，重启后结束前验证会漏掉它。现在写入前先记录。
 - 修复 `sandbox/sshsandbox`：等待打开 SSH 会话时取消，随后才打开的会话没有关闭，一直占用远端的 `MaxSessions`，累积后同一连接再也开不出会话。现在关闭它，之后才归还并发名额。
 - 修复 `eval/swebench`：官方镜像中文件名含中文等非 ASCII 字符的未跟踪文件会混进补丁，导致补丁应用失败；`-verify test` 的检查脚本在 macOS 自带的 bash 3.2 上语法错误，检查必然失败。
 - 测试：`sandbox/sshsandbox` 补进程内 SSH 服务端用例（会话被拒、并发上限、保活断线、握手超时）与真实 OpenSSH 的文件系统用例；`eval/swebench` 补离线流水线用例（审计 E-03）。

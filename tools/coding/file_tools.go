@@ -128,8 +128,12 @@ func (w *Workspace) resolveWritable(args map[string]any) (rel, reason string) {
 	return rel, ""
 }
 
-// write 写入并按需运行 linter，之后把改动清单同步到日志（见 WithChangeJournal）。
+// write 写入并按需运行 linter。改动清单在写入前后各同步一次（见 WithChangeJournal）：
+// 先记录再写入，写入后或 linter 运行期间崩溃时重启仍能看到这次改动；没有写成时多记一项，只会多验证一次。
 func (w *Workspace) write(ctx context.Context, resp *tools.ToolErrorResponse, rel string, content, previous []byte, result map[string]any) (*interfaces.ToolOutput, error) {
+	if err := w.journalIntent(ctx, rel, previous == nil); err != nil {
+		return resp.ExecutionError("failed to persist the change journal", nil, err)
+	}
 	out, err := w.writeLinted(ctx, resp, rel, content, previous, result)
 	// 无论写入成功、被 linter 撤销还是中途失败，改动清单都以当前状态为准。
 	if jerr := w.syncJournal(ctx); jerr != nil {

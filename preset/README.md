@@ -68,7 +68,7 @@ presets:
 - `allow` 规则、`base: coding`、`sessionTools`、角色模板、额外可写目录与环境变量传递；
 - 替换或删除来自可信层的组件（可信层可用 `locked: true` 直接禁止）。
 
-新增 `deny`/`ask` 规则、降低沙箱模式、删除自己层的组件无需授权。授权绑定项目根目录与扩权项（含所在组件的完整配置）的摘要，配置变化后需重新授权。
+新增 `deny`/`ask` 规则、降低沙箱模式、删除自己层的组件无需授权。授权绑定项目根目录与扩权项（含所在组件的完整配置）的摘要，配置变化后需重新授权；钩子命令直接执行的工作区脚本按内容计入摘要，见 [Claude Code 钩子](#claude-code-钩子)。
 
 ## 内置组件
 
@@ -167,6 +167,8 @@ Git 读取工具也可通过仓库配置或辅助程序执行子进程，所以�
 - 其他非零退出码、无法启动与超时不阻止。`UserPromptSubmit`、`Stop`、`SessionStart` 经循环扩展点实现，只在原生工具流中生效（`llm.ToolStreamClient` 且配置了工具）。
 - 编码工具在钩子中以 Claude Code 的名称出现（`run_command` → `Bash`、`read_file` → `Read`、`write_file` → `Write`、`edit_file` → `Edit` 等），文件类工具的参数另带 `file_path`；`matcher` 按完整匹配的正则同时匹配两种名称。
 - `path` 文件在 Build 时读取，其中不支持的事件与类型被忽略。文件属于工作区内容：即使本行来自可信层，文件中的命令也需要授权（或列入 `limits.hostProcesses`），文件改动后授权失效。内联的 `hooks` 来自不可信层时同样是扩权项。
+- 钩子在沙箱外执行，而脚本是 Agent 可以改写的工作区文件。因此 Build 记下命令直接执行的工作区脚本（命令位置上带路径的程序，以及 `sh`、`python3`、`node` 等解释器的脚本参数）的内容摘要：它计入授权摘要，脚本变化后重新 Build 需要重新授权；每次执行前也会核对（无论来自哪一层），变化后不执行，按退出码 2 处理，即 `PreToolUse` 拒绝调用、`UserPromptSubmit` 去掉输入、`Stop` 要求继续。
+  - 覆盖不到脚本再引用的文件（`source`、`import`）、由变量拼出的路径，以及 `make`、`npm run`、`go test` 这类按项目内容执行的命令；核对与执行之间也有极短的间隔。需要完整保证时把钩子脚本放在工作区之外，或用只读沙箱。
 
 ## 技能
 
@@ -239,6 +241,7 @@ presets:
 - preset 引用有环时 Load 失败；嵌套深度超过 `maxDepth` 时 Build 失败。关闭父 Agent 同时关闭子 Agent。
 - `mode: background` 时工具立即返回 `child_id`，子 Agent 由 `Host.Background`（[`background.Manager`](../background)）持有，有稳定身份，重启后找回，完成后通知所有者。需要持久运行提供的 `ExecutionKey` 与 `CallID`，`child_id` 是由二者派生的调用级执行键；缺任一项时调用被拒绝。权限与前台相同。
   - 另提供 `<toolName>_status` 查询工具，只看得到当前所有者的子工作；它和其他工具一样需要权限规则放行。它声明了 `ReadOnly`：运行被不可信输出污点后调用它不需要审批。不要把 `tools/middleware` 的结果缓存套在它上面，否则会一直返回第一次查到的状态。
+  - 重启和续跑后仍以发起时的主体与权限范围运行。子工作读过不可信内容时，状态查询的结果带不可信标签，父 Agent 随之按污点规则审批写操作；完成通知只写状态，不附结果。
   - 不调用 `Host.Approver`：需要审批时子工作进入 `waiting` 并通知所有者。宿主用 `ApprovalOf` 取出调用内容，用 `Manager.Resume` 和 `ApprovalAllow`、`ApprovalDeny` 答复，其他值按拒绝处理。
   - 目标 preset 使用托管沙箱时，`Build` 不分配实例：每个 child 运行时分配自己的实例，重启后连回，结束时销毁。`Registry.Namespace` 须在重启后保持不变，Provider 须支持 `Connect`。宿主用 `Resolve` 借出或保留的实例由宿主负责。
   - 实例在分配时崩溃：Provider 实现 `sandbox.InstanceFinder` 时按 Scope 查回；没有实现时子工作失败（`sandbox_unknown`），不会再分配一个，这条释放进入 `Manager.Problems` 由宿主处理。`Create` 返回错误但没有声明 `sandbox.ErrNotCreated` 时同样按结果未知处理：响应可能只是丢了。

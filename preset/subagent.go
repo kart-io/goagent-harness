@@ -144,6 +144,7 @@ func buildSubagent(ctx context.Context, a *Assembler, c *SubagentConfig) error {
 			return fmt.Errorf("子 Agent %s: %w", c.Preset, err)
 		}
 		a.closers = append(a.closers, child.Close)
+		child.trackTaint = isBackground
 		tool.child = child
 		if child.perRun && !isBackground {
 			a.perRun = true
@@ -182,6 +183,7 @@ func buildSubagent(ctx context.Context, a *Assembler, c *SubagentConfig) error {
 				if err != nil {
 					return "", err
 				}
+				built.trackTaint = true
 				asm = built
 				// 实例已交给子工作或宿主，这里只断开连接；销毁由子工作结束时的释放负责。
 				defer func() { _ = asm.Close() }()
@@ -356,7 +358,12 @@ func (t *subagentStatusTool) Invoke(ctx context.Context, input *interfaces.ToolI
 	if record.Status == background.StatusCompleted && record.SpaceTask != "" && record.SpaceTask == taskspace.TaskFrom(ctx) {
 		addChildRefs(ctx, t.tool.space, record.SpaceWrite, result)
 	}
-	return &interfaces.ToolOutput{Success: true, Result: result}, nil
+	out := &interfaces.ToolOutput{Success: true, Result: result}
+	if record.Result != "" && len(record.Taint) > 0 {
+		// Dispatcher 据此把来源计入调用者的污点，日志回放时同样生效。
+		out.Labels = map[string]string{"trust": "untrusted", "source": strings.Join(record.Taint, ",")}
+	}
+	return out, nil
 }
 
 // 宿主答复审批等待时使用的续跑输入。其他值一律按拒绝处理。

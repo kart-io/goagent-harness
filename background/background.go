@@ -95,6 +95,10 @@ type Record struct {
 	Generation int `json:"generation,omitempty"`
 	// Budget 是发起时的根预算配置，重启后据此连回同一份账本。
 	Budget *budget.Config `json:"budget,omitempty"`
+	// Authority 是发起时绑定的主体与权限范围，重启和续跑时重新绑定；nil 表示发起时未绑定。
+	Authority *Authority `json:"authority,omitempty"`
+	// Taint 是发起者当时的污点与子工作运行中新增的污点。非空时 Result 含不可信来源的内容。
+	Taint []string `json:"taint,omitempty"`
 	// Resources 是子工作持有的外部资源，结束时释放。
 	Resources  []Resource `json:"resources,omitempty"`
 	Quiet      bool       `json:"quiet,omitempty"`
@@ -121,6 +125,8 @@ type Notice struct {
 	ResultTruncated bool
 	FailureKind     string
 	Waits           []*durable.WaitError
+	// Taint 非空时 Result 含不可信来源的内容：宿主把它交给模型时须同时标记不可信。
+	Taint []string
 }
 
 // Key 是这条通知的稳定标识。宿主开启新运行时用它派生执行键，重投就会进入同一运行而不是再开一次。
@@ -449,7 +455,14 @@ func (m *Manager) resume(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		m.launch(base, record.Task, record.Quiet)
+		// 权限范围与 Run 的 ctx 冲突时重试也不会成功：只让这一项失败，不影响其他子工作。
+		if base, err = restoreAuthority(base, record); err != nil {
+			if err := m.finish(ctx, record.ID, StatusFailed, "", "authority"); err != nil {
+				return err
+			}
+			continue
+		}
+		m.launch(base, record)
 	}
 	return nil
 }
@@ -473,6 +486,7 @@ func (m *Manager) Spawn(ctx context.Context, task Task) (Record, error) {
 	if err != nil {
 		return Record{}, err
 	}
+	authority, taint := authorityOf(ctx), taintOf(ctx)
 	var result Record
 	start := false
 	err = m.update(ctx, func(state *managerState) ([]effects.Effect, error) {
@@ -487,10 +501,14 @@ func (m *Manager) Spawn(ctx context.Context, task Task) (Record, error) {
 			} else if record.Status == StatusRunning && !m.isLive(task.ID) {
 				start = true
 			}
+			if start {
+				// 重新进入时以调用方当前的绑定为准，之后的重启与它一致。
+				record.Authority, record.Taint = authority, mergeTaint(record.Taint, taint)
+			}
 			result = *record
 			return nil, nil
 		}
-		result = Record{Task: task, Status: StatusRunning, Budget: limit, CreatedAt: m.cfg.Now()}
+		result = Record{Task: task, Status: StatusRunning, Budget: limit, Authority: authority, Taint: taint, CreatedAt: m.cfg.Now()}
 		state.Records = append(state.Records, result)
 		start = true
 		return nil, nil
@@ -503,7 +521,7 @@ func (m *Manager) Spawn(ctx context.Context, task Task) (Record, error) {
 		if err != nil {
 			return Record{}, err
 		}
-		child := m.launch(base, task, result.Quiet)
+		child := m.launch(base, result)
 		if task.Mode == ModeForeground && child != nil {
 			stop := context.AfterFunc(ctx, func() { child.cancel(errParentCanceled) })
 			go func() {
@@ -567,7 +585,8 @@ var (
 )
 
 // launch 在独立 goroutine 中运行子工作。base 提供 ctx 中的值（如预算），取消由 Manager 控制。
-func (m *Manager) launch(base context.Context, task Task, quiet bool) *liveChild {
+func (m *Manager) launch(base context.Context, record Record) *liveChild {
+	task, quiet := record.Task, record.Quiet
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.runCtx == nil {
@@ -578,6 +597,7 @@ func (m *Manager) launch(base context.Context, task Task, quiet bool) *liveChild
 	}
 	runner := m.runners[task.Runner]
 	runCtx := m.runCtx
+	base = context.WithValue(base, taintKey{}, &taintTracker{inherited: record.Taint})
 	ctx, cancel := context.WithCancelCause(durable.WithJournal(durable.WithExecutionKey(base, KeyOf(m.cfg.Name, task.ID)), m.cfg.Store))
 	stopFollow := context.AfterFunc(runCtx, func() { cancel(context.Canceled) })
 	child := &liveChild{cancel: cancel, done: make(chan struct{}), release: func() {}}
@@ -637,12 +657,16 @@ func (m *Manager) finishIfOwned(runCtx, ctx context.Context, task Task, result s
 	if errors.Is(cause, errKilled) {
 		return
 	}
+	var taint []string
+	if t, _ := ctx.Value(taintKey{}).(*taintTracker); t != nil {
+		taint = t.labels()
+	}
 	status, kind := StatusCompleted, ""
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	if waits := durable.Waits(runErr); waits != nil && resumable(waits) && !errors.Is(cause, errParentCanceled) {
 		// 写入失败时记录仍是 running，下次启动重新进入后回到同一等待。
-		_ = m.park(saveCtx, task.ID, waits)
+		_ = m.park(saveCtx, task.ID, waits, taint)
 		return
 	}
 	if runErr != nil || errors.Is(cause, errParentCanceled) {
@@ -665,7 +689,7 @@ func (m *Manager) finishIfOwned(runCtx, ctx context.Context, task Task, result s
 		result = ""
 	}
 	// 写入失败时记录仍是 running，下次启动重新进入，已完成的持久步骤回放。
-	_ = m.finish(saveCtx, task.ID, status, result, kind)
+	_ = m.finish(saveCtx, task.ID, status, result, kind, taint...)
 }
 
 func resumable(waits []*durable.WaitError) bool {
@@ -678,28 +702,29 @@ func resumable(waits []*durable.WaitError) bool {
 }
 
 // park 把运行中的记录改为等待并通知所有者。已被终止时不变。
-func (m *Manager) park(ctx context.Context, id string, waits []*durable.WaitError) error {
+func (m *Manager) park(ctx context.Context, id string, waits []*durable.WaitError, taint []string) error {
 	return m.update(ctx, func(state *managerState) ([]effects.Effect, error) {
 		record := findRecord(state, id)
 		if record == nil || record.Status != StatusRunning {
 			return nil, nil
 		}
-		record.Status, record.Waits = StatusWaiting, waits
+		record.Status, record.Waits, record.Taint = StatusWaiting, waits, mergeTaint(record.Taint, taint)
 		return m.noticeOf(record)
 	})
 }
 
 // Resume 用宿主提供的输入续跑等待中的子工作，键取 Record.Waits 中 Path 最后一项的 Key；未提供输入的等待会再次暂停。
+// 子工作仍以发起时的主体、权限范围和预算运行，ctx 只控制本次调用，其中绑定的身份（如审批人）不会传给子工作。
 // 输入是否被授权由宿主负责。输入不落盘：续跑后崩溃时子工作回到等待，已消费的批准不会被沿用。
 func (m *Manager) Resume(ctx context.Context, id string, inputs map[string]string) error {
 	if len(inputs) == 0 {
 		return errors.New("Resume 需要续跑输入")
 	}
 	m.mu.Lock()
-	running := m.runCtx != nil
+	runCtx := m.runCtx
 	child := m.live[id]
 	m.mu.Unlock()
-	if !running {
+	if runCtx == nil {
 		return ErrNotRunning
 	}
 	// 记录已是 waiting 时，上一次运行的 goroutine 可能还在退出；不等它结束，launch 会把它当作已在运行。
@@ -711,6 +736,7 @@ func (m *Manager) Resume(ctx context.Context, id string, inputs map[string]strin
 		}
 	}
 	var resumed Record
+	var base context.Context
 	err := m.update(ctx, func(state *managerState) ([]effects.Effect, error) {
 		record := findRecord(state, id)
 		if record == nil {
@@ -724,6 +750,14 @@ func (m *Manager) Resume(ctx context.Context, id string, inputs map[string]strin
 				return nil, fmt.Errorf("子工作 %q 没有等待键 %q", id, key)
 			}
 		}
+		// 恢复不了预算或权限范围时不改状态，子工作继续等待。
+		var err error
+		if base, err = m.restoreBudget(context.WithoutCancel(runCtx), *record); err != nil {
+			return nil, err
+		}
+		if base, err = restoreAuthority(base, *record); err != nil {
+			return nil, err
+		}
 		record.Status, record.Waits = StatusRunning, nil
 		resumed = *record
 		return nil, nil
@@ -731,14 +765,10 @@ func (m *Manager) Resume(ctx context.Context, id string, inputs map[string]strin
 	if err != nil {
 		return err
 	}
-	base, err := m.restoreBudget(context.WithoutCancel(ctx), resumed)
-	if err != nil {
-		return err
-	}
 	for key, input := range inputs {
 		base = durable.WithResume(base, key, input)
 	}
-	m.launch(base, resumed.Task, resumed.Quiet)
+	m.launch(base, resumed)
 	return nil
 }
 
@@ -791,12 +821,13 @@ func (m *Manager) ResolveProblem(ctx context.Context, seq uint64, applied bool) 
 }
 
 // finish 把运行中的记录改为终态并提交通知；已是终态时不变，先落盘的结果为准。
-func (m *Manager) finish(ctx context.Context, id string, status Status, result, kind string) error {
+func (m *Manager) finish(ctx context.Context, id string, status Status, result, kind string, taint ...string) error {
 	return m.update(ctx, func(state *managerState) ([]effects.Effect, error) {
 		record := findRecord(state, id)
 		if record == nil || record.Status.terminal() {
 			return nil, nil
 		}
+		record.Taint = mergeTaint(record.Taint, taint)
 		return m.settle(record, status, result, kind)
 	})
 }
@@ -864,7 +895,7 @@ func (m *Manager) deliver(ctx context.Context, effect effects.Effect) error {
 		return effects.Drop("superseded")
 	}
 	return m.cfg.Notify(ctx, Notice{Owner: record.Owner, ChildID: record.ID, Generation: record.Generation, Runner: record.Runner, Status: record.Status,
-		Result: record.Result, ResultTruncated: record.ResultTruncated, FailureKind: record.FailureKind, Waits: record.Waits})
+		Result: record.Result, ResultTruncated: record.ResultTruncated, FailureKind: record.FailureKind, Waits: record.Waits, Taint: record.Taint})
 }
 
 // release 释放已结束子工作的资源。Runner 还在退出时稍后再试，资源不在使用中被销毁。

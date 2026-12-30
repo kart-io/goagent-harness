@@ -294,6 +294,8 @@ type Assembly struct {
 	Manifest   Manifest
 	// perRun 表示这是模板，不能直接运行，见 buildOptions.template。
 	perRun bool
+	// trackTaint 表示这是后台子 Agent，污点须随子工作记录保存，见 Configure。
+	trackTaint bool
 
 	closeOnce sync.Once
 	closers   []func() error
