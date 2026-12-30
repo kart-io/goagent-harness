@@ -22,7 +22,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
+          go-version: '1.27.5'
 
       - name: 检查相对最近 tag 的不兼容 API 变更
         env:
@@ -50,7 +50,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
+          go-version: '1.27.5'
 
       - name: Vet
         run: go vet ./...
@@ -83,3 +83,8 @@ jobs:
         uses: golangci/golangci-lint-action@v7
         with:
           version: v2.15.0
+
+      # 只有代码实际调用到的漏洞才会使其失败；仅被依赖、未被调用的漏洞只报告。
+      # 标准库的漏洞按上面 setup-go 的版本计算，报出时升级那里的 go-version。
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...

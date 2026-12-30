@@ -272,11 +272,12 @@ func TestCompaction(t *testing.T) {
 	msgs := []llm.Message{
 		llm.SystemMessage("sys"), llm.UserMessage(long),
 		{Role: "assistant", ToolCalls: []llm.ToolCall{tc}}, {Role: "tool", ToolCallID: "1", Content: long},
+		{Role: "assistant", Content: "已读完"},
 		llm.UserMessage("新输入一"), llm.UserMessage("新输入二"),
 	}
 	out, err := cp.Reduce(context.Background(), msgs, 2)
 	require.NoError(t, err)
-	require.Equal(t, []llm.Message{msgs[0], contextpolicy.SummaryMessage("摘要"), msgs[4], msgs[5]}, out,
+	require.Equal(t, []llm.Message{msgs[0], contextpolicy.SummaryMessage("摘要"), msgs[4], msgs[5], msgs[6]}, out,
 		"the tool result is not split from its call; new inputs are kept")
 	rendered := model.chats[0][1].Content
 	require.Contains(t, rendered, "调用工具 read_file")
