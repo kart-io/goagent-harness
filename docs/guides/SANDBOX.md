@@ -14,7 +14,7 @@ go run ./examples/sandbox-permissions -approve
 
 案例可能因宿主不具备所需隔离能力而拒绝；应记录平台与拒绝原因，不能以拒绝当作成功执行。文件隔离、文件保密、容器和虚拟机是不同保证。
 
-Linux 上 `executor: native` 优先用 Bubblewrap，探测不通过时回退到 Landlock，恢复契约会记录回退。Landlock 比 Bubblewrap 弱：没有 PID 命名空间，脱离进程组的后代清理不到，也能看到宿主进程；内核低于 6.12 时还挡不住向外发信号，这时上报 `partial`。低于 6.2 时不可用。Windows 仍不可用。
+Linux 上 `executor: native` 优先用 Bubblewrap，探测不通过时回退到 Landlock，恢复契约会记录回退。Landlock 比 Bubblewrap 弱：没有 PID 命名空间，脱离进程组的后代清理不到，也能看到宿主进程；它也挡不住 `chmod`、`chown`、`utime`，命令能改工作区外自己拥有的文件的权限和时间；内核低于 6.12 时还挡不住向外发信号。所以 Landlock 一律上报 `partial`。内核低于 6.2 时不可用。Windows 仍不可用。
 
 ## SSH 远端
 
@@ -31,6 +31,8 @@ sha256sum sandbox-runner
 provider, err := sshsandbox.New(sshsandbox.Config{
     Addr: "host:22", User: "agent", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
     HostKeyCallback: hostKeys, // 必填，用 knownhosts.New 或 ssh.FixedHostKey
+    // known_hosts 只记了主机的部分密钥时，填记录的那种，例如：
+    // HostKeyAlgorithms: []string{ssh.KeyAlgoED25519},
     BaseDir:         "/home/agent/sandboxes",
     RunnerPath:      "/usr/local/bin/sandbox-runner",
     RunnerSHA256:    digest,
@@ -38,18 +40,20 @@ provider, err := sshsandbox.New(sshsandbox.Config{
 registry := &sandbox.Registry{Namespace: taskID, Providers: map[string]sandbox.Provider{"ssh": provider}}
 ```
 
-- **远端依赖：** GNU coreutils 和 findutils（`stat --printf`）、`setsid`、`flock`、`curl`（`network: deny` 的探测要用），以及 Bubblewrap 或内核 6.2 以上的 Landlock。
+- **远端依赖：** GNU coreutils 和 findutils（`stat --printf`、`readlink -z`、`mv -T`、`sync 文件` 等，coreutils 须 8.24 以上）、`setsid`、`flock`、`curl`（`network: deny` 的探测要用），以及 Bubblewrap 或内核 6.2 以上的 Landlock。
 - **能力：** 实现了 `InstanceFinder`、`InstanceDestroyer` 和 `KeyedExecutor`。实例 ID 由 Scope 决定，所以 `Create` 响应丢失后也能查回。按键命令脱离 SSH 连接继续运行，断线和宿主重启后可以取回结果；普通命令在断线或取消时被终止。
+- **按键命令：** `Timeout` 必须大于 0。命令退出后，留在后台的进程如果还拿着输出，只再等一秒，之后的输出丢弃。`CancelKeyed` 无法确认命令已停止时返回错误。
+- **文件大小：** 单次读取最多 256 MiB，超出报错；只读写普通文件。
 - **不支持：** `danger-full-access` 和额外可写目录，这两种策略直接拒绝。
 - **不防什么：** 隔离只限制写入、网络和进程，不限制读取，**同一台主机上的实例能读到彼此的文件**，也能读这个账户可读的任何文件。不要把不同租户放在同一账户下。远端主机和 `sandbox-runner` 属于可信基础设施，摘要校验防的是版本不符，不防恶意主机。
 - **隔离程度：** 用 `Provider.Probe` 查看实际的 `Runner` 和 `Enforcement`。要求绝对边界的宿主应当拒绝 `partial`。
-- **验证范围：** 契约和断线用例在真实 OpenSSH 上通过，覆盖 Ubuntu 22.04（5.15，bwrap）、24.04 和 24.10（6.8 和 6.11，Landlock `partial` 和 bwrap）、25.04 和 25.10（6.14 和 6.17，bwrap 和 Landlock `full`）以及容器。设置 `GOAGENT_SSH_ADDR`、`GOAGENT_SSH_KEY`、`GOAGENT_SSH_HOST_KEY`、`GOAGENT_SSH_EXPECT_RUNNER` 后，`TestSSH*` 会连到你指定的主机（用户须叫 `agent`）。
+- **验证范围：** 契约和断线用例在真实 OpenSSH 上通过，覆盖 Ubuntu 22.04（5.15，bwrap）、24.04 和 24.10（6.8 和 6.11，Landlock `partial` 和 bwrap）、25.04 和 25.10（6.14 和 6.17，bwrap 和 Landlock）以及容器。设置 `GOAGENT_SSH_ADDR`、`GOAGENT_SSH_KEY`、`GOAGENT_SSH_HOST_KEY`、`GOAGENT_SSH_EXPECT_RUNNER` 后，`TestSSH*` 会连到你指定的主机（用户须叫 `agent`）。
 - **覆盖率统计：** 主要用例在 `integration` 包，`go test -cover ./sandbox/sshsandbox` 只统计包内单测，会严重低估。用下面的命令看真实 OpenSSH 用例的覆盖（CI 每次都跑这些用例）：
 
   ```bash
   GOAGENT_DOCKER_TESTS=1 go test -run TestSSH -coverpkg=./sandbox/sshsandbox ./integration
   ```
-- **Landlock 下的已知缺口：** `sandbox-runner` 自己被 SIGKILL 时（比如 OOM）漏掉命令的子进程。Bubblewrap 没有这个问题。
+- **Landlock 下的已知缺口：** 拦不住对目录外自己拥有的文件执行 `chmod`、`utime`。`sandbox-runner` 自己被 SIGKILL 时（比如 OOM）漏掉命令的子进程。Bubblewrap 没有这个问题。
 - **文件操作不进沙箱：** 文件工具走远端命令，路径边界由 `sshsandbox` 检查，运行中的命令可能在检查和操作的间隙替换路径。
 
 ## 宿主自定义 Provider
@@ -101,4 +105,4 @@ PolicyExecutor 的 CheckPolicy 在装配时检查默认策略及最高可审批�
 
 `run_command` 在后端实现 `KeyedExecutor` 且运行带日志时按执行键运行：命令脱离连接继续跑，只有第一次尝试会启动，宿主重启后只附着并取回结果。查不到结果也不在运行时（`ErrCommandLost`，如容器重启或状态被删）不重跑，告诉模型状态未知，由它检查后决定。`git_commit` 和文件修改工具不受影响。需要审批的调用，审批答复记在运行日志中，重启后回放答复并附着，不再重新审批；重启间改了审批规则时会重新询问，此时拒绝不会终止已启动的命令，命令在超时或子工作结束销毁沙箱时停止。
 
-没有原生能力的后端可以用 `CommandSupervisor`：它在沙箱内用 `sh`、`setsid`、`flock`、`mkfifo` 和 `head` 实现按键执行，超时也在沙箱内执行。要求执行器启动的进程能在调用返回后存活，状态放在 `/tmp/.goagent-commands`，随实例销毁，所以长期保留的实例要由所有者清理。
+没有原生能力的后端可以用 `CommandSupervisor`：它在沙箱内用 `sh`、`setsid`、`flock`、`mkfifo`、`head` 和 `wc` 实现按键执行，超时也在沙箱内执行，`Timeout` 必须大于 0。输出超过 `MaxOutput` 时截断并标记 `Truncated`。要求执行器启动的进程能在调用返回后存活，状态放在 `/tmp/.goagent-commands`，随实例销毁，所以长期保留的实例要由所有者清理。

@@ -15,7 +15,7 @@ const (
 	// ABI 3 起才能拦截 truncate，更低的版本兑现不了写入边界。
 	landlockMinABI = 3
 	// ABI 6 起才能阻止向沙箱外的进程发信号；没有 PID 命名空间时只能靠它。
-	landlockFullABI = 6
+	landlockScopeABI = 6
 
 	landlockWriteAccess = unix.LANDLOCK_ACCESS_FS_WRITE_FILE | unix.LANDLOCK_ACCESS_FS_REMOVE_DIR | unix.LANDLOCK_ACCESS_FS_REMOVE_FILE |
 		unix.LANDLOCK_ACCESS_FS_MAKE_CHAR | unix.LANDLOCK_ACCESS_FS_MAKE_DIR | unix.LANDLOCK_ACCESS_FS_MAKE_REG |
@@ -81,7 +81,7 @@ func restrictThreadWrites(writable []string) error {
 		return fmt.Errorf("kernel ABI %d is below %d", abi, landlockMinABI)
 	}
 	attr := unix.LandlockRulesetAttr{Handled_access_fs: landlockWriteAccess}
-	if abi >= landlockFullABI {
+	if abi >= landlockScopeABI {
 		attr.Scoped = unix.LANDLOCK_SCOPE_SIGNAL | unix.LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
 	}
 	ruleset, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, uintptr(unsafe.Pointer(&attr)), unsafe.Sizeof(attr), 0)

@@ -37,6 +37,9 @@ type Config struct {
 	Auth []ssh.AuthMethod
 	// HostKeyCallback 必填，可用 ssh.FixedHostKey 或 knownhosts.New。
 	HostKeyCallback ssh.HostKeyCallback
+	// HostKeyAlgorithms 是接受的主机密钥算法，按优先级排列，留空用 ssh 包的默认值。
+	// known_hosts 只记了主机的部分密钥时要填对应的算法，否则可能协商出没记录的那把，被 HostKeyCallback 拒绝。
+	HostKeyAlgorithms []string
 	// BaseDir 是远端存放实例的绝对路径，不能经过符号链接。
 	BaseDir string
 	// RunnerPath 是远端 sandbox-runner 的绝对路径，由运维安装。
@@ -341,7 +344,7 @@ func (e *environment) RunWithPolicy(ctx context.Context, c env.Command, p sandbo
 	if len(c.Argv) == 0 {
 		return env.Result{}, sandbox.ErrDenied
 	}
-	argv, err := e.runnerArgv(p, c, 0)
+	argv, err := e.runnerArgv(p, c, 0, maxRunnerOutput)
 	if err != nil {
 		return env.Result{}, err
 	}
@@ -353,12 +356,13 @@ func (e *environment) RunWithPolicy(ctx context.Context, c env.Command, p sandbo
 	if err := runnerError(code, stderr); err != nil {
 		return env.Result{Output: stdout}, err
 	}
-	return env.Result{Output: append(stdout, stderr...), ExitCode: code}, nil
+	stdout, truncated := capOutput(stdout, maxRunnerOutput)
+	return env.Result{Output: append(stdout, stderr...), ExitCode: code, Truncated: truncated}, nil
 }
 
 // runnerArgv 组装远端命令。TMPDIR 放在实例内，辅助程序被强杀时留下的临时目录会随实例删除。
-func (e *environment) runnerArgv(p sandbox.Policy, c env.Command, timeout time.Duration) ([]string, error) {
-	config, err := json.Marshal(runnerConfig{Workspace: e.Root(), Mode: p.Mode, Network: p.Network, Dir: c.Dir, Timeout: timeout})
+func (e *environment) runnerArgv(p sandbox.Policy, c env.Command, timeout time.Duration, maxOutput int) ([]string, error) {
+	config, err := json.Marshal(runnerConfig{Workspace: e.Root(), Mode: p.Mode, Network: p.Network, Dir: c.Dir, Timeout: timeout, MaxOutput: maxOutput})
 	if err != nil {
 		return nil, err
 	}
@@ -404,13 +408,23 @@ func (e *environment) RunKeyed(ctx context.Context, c sandbox.KeyedCommand, p sa
 	if err := e.CheckPolicy(ctx, p); err != nil {
 		return sandbox.KeyedResult{}, err
 	}
-	argv, err := e.runnerArgv(p, c.Command, c.Timeout)
+	// 0 会让 sandbox-runner 不设超时，监管器却在宽限之后就强杀。
+	if c.Timeout <= 0 && !c.AttachOnly {
+		return sandbox.KeyedResult{}, errors.New("sshsandbox: keyed command requires a positive timeout")
+	}
+	limit := c.MaxOutput
+	if limit <= 0 || limit > maxRunnerOutput {
+		limit = maxRunnerOutput
+	}
+	argv, err := e.runnerArgv(p, c.Command, c.Timeout, limit)
 	if err != nil {
 		return sandbox.KeyedResult{}, err
 	}
 	supervised := c
 	supervised.Command = env.Command{Argv: argv}
 	supervised.Timeout = c.Timeout + runnerKillGrace
+	// 截断由 sandbox-runner 完成。监管器要给它的截断和超时标记留位置，否则输出写满时会丢掉标记。
+	supervised.MaxOutput = limit + 1 + len(runnerTimedOut)
 	res, err := e.supervisor().RunKeyed(ctx, supervised, p)
 	if err != nil {
 		return res, err
@@ -422,6 +436,9 @@ func (e *environment) RunKeyed(ctx context.Context, c sandbox.KeyedCommand, p sa
 		res.TimedOut = true
 		res.Output = []byte(strings.TrimSuffix(string(res.Output), runnerTimedOut))
 	}
+	var truncated bool
+	res.Output, truncated = capOutput(res.Output, limit)
+	res.Truncated = res.Truncated || truncated
 	return res, nil
 }
 

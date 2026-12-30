@@ -55,11 +55,7 @@ func TestLandlockProbeReportsRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "full"
-	if landlockABI() < landlockFullABI {
-		want = "partial"
-	}
-	if report.Runner != RunnerLandlock || report.Enforcement != want {
+	if report.Runner != RunnerLandlock || report.Enforcement != "partial" {
 		t.Fatalf("%+v", report)
 	}
 }
@@ -188,7 +184,7 @@ func TestLandlockProcessIsolation(t *testing.T) {
 	if r := runShell(t, e, fmt.Sprintf("cat /proc/%d/environ", os.Getpid())); r.ExitCode == 0 {
 		t.Fatal("读到了宿主进程环境")
 	}
-	if landlockABI() < landlockFullABI {
+	if landlockABI() < landlockScopeABI {
 		return
 	}
 	victim := exec.Command("sleep", "30")
@@ -337,7 +333,7 @@ func TestLandlockBelowMinimumABIIsUnavailable(t *testing.T) {
 
 // ABI 3 到 5 的已知缺口，也是上报 partial 的原因：写入仍受限，但能向沙箱外发信号。
 func TestLandlockPartialABIGap(t *testing.T) {
-	if abi := landlockABI(); abi < landlockMinABI || abi >= landlockFullABI {
+	if abi := landlockABI(); abi < landlockMinABI || abi >= landlockScopeABI {
 		t.Skipf("内核 ABI %d 不在 partial 范围", abi)
 	}
 	root, outside := realTemp(t), realTemp(t)

@@ -4,10 +4,7 @@ package sandbox
 
 import "os/exec"
 
-const (
-	landlockMinABI  = 3
-	landlockFullABI = 6
-)
+const landlockMinABI = 3
 
 func landlockABI() int { return 0 }
 

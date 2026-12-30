@@ -22,28 +22,79 @@ const (
 // errDial 表示没有连上远端，这时命令一定没有发出去。
 var errDial = errors.New("ssh dial failed")
 
+var errClosed = errors.New("ssh client is closed")
+
 type client struct {
 	cfg   Config
 	slots chan struct{}
 
-	mu     sync.Mutex
+	mu      sync.Mutex
+	conn    *ssh.Client
+	dialing *dial
+	closed  bool
+}
+
+// dial 是一次进行中的拨号，由所有等待者共享。done 关闭之后 conn 和 err 才可读。
+type dial struct {
+	done   chan struct{}
+	cancel context.CancelFunc
 	conn   *ssh.Client
-	closed bool
+	err    error
 }
 
 func newClient(cfg Config) *client {
 	return &client{cfg: cfg, slots: make(chan struct{}, maxSessions)}
 }
 
+// connection 返回可用的连接。拨号期间不持锁：等待者各自按自己的 ctx 放弃，close 能中断拨号。
 func (c *client) connection(ctx context.Context) (*ssh.Client, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
-		return nil, errors.New("ssh client is closed")
+		c.mu.Unlock()
+		return nil, errClosed
 	}
-	if c.conn != nil {
-		return c.conn, nil
+	if conn := c.conn; conn != nil {
+		c.mu.Unlock()
+		return conn, nil
 	}
+	d := c.dialing
+	if d == nil {
+		// 拨号由所有等待者共享，不能随第一个调用者取消。
+		dialCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		d = &dial{done: make(chan struct{}), cancel: cancel}
+		c.dialing = d
+		go c.finishDial(dialCtx, d)
+	}
+	c.mu.Unlock()
+	select {
+	case <-d.done:
+		return d.conn, d.err
+	case <-ctx.Done():
+		return nil, fmt.Errorf("%w: %w", errDial, ctx.Err())
+	}
+}
+
+func (c *client) finishDial(ctx context.Context, d *dial) {
+	defer d.cancel()
+	conn, err := c.connect(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.dialing = nil
+	if c.closed {
+		if conn != nil {
+			_ = conn.Close()
+		}
+		conn, err = nil, errClosed
+	}
+	d.conn, d.err = conn, err
+	if err == nil {
+		c.conn = conn
+		go c.keepalive(conn)
+	}
+	close(d.done)
+}
+
+func (c *client) connect(ctx context.Context) (*ssh.Client, error) {
 	if c.cfg.ConnectTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.cfg.ConnectTimeout)
@@ -59,16 +110,15 @@ func (c *client) connection(ctx context.Context) (*ssh.Client, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
-	sshConn, channels, requests, err := ssh.NewClientConn(raw, c.cfg.Addr, &ssh.ClientConfig{User: c.cfg.User, Auth: c.cfg.Auth, HostKeyCallback: c.cfg.HostKeyCallback})
+	sshConn, channels, requests, err := ssh.NewClientConn(raw, c.cfg.Addr, &ssh.ClientConfig{
+		User: c.cfg.User, Auth: c.cfg.Auth, HostKeyCallback: c.cfg.HostKeyCallback, HostKeyAlgorithms: c.cfg.HostKeyAlgorithms,
+	})
 	if err != nil {
 		_ = raw.Close()
 		return nil, fmt.Errorf("%w: %v", errDial, err)
 	}
 	_ = raw.SetDeadline(time.Time{})
-	conn := ssh.NewClient(sshConn, channels, requests)
-	c.conn = conn
-	go c.keepalive(conn)
-	return conn, nil
+	return ssh.NewClient(sshConn, channels, requests), nil
 }
 
 // keepalive 发现静默断开的连接。否则没有超时的命令会一直等下去。
@@ -117,6 +167,9 @@ func (c *client) close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	if c.dialing != nil {
+		c.dialing.cancel()
+	}
 	if c.conn == nil {
 		return nil
 	}

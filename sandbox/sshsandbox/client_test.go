@@ -3,7 +3,9 @@ package sshsandbox
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
 	"net"
@@ -43,7 +45,11 @@ type testServer struct {
 // startServer 对每个会话请求调用 open。
 func startServer(t *testing.T, open func(ssh.NewChannel)) *testServer {
 	t.Helper()
-	config := serverConfig(t)
+	return startServerWith(t, serverConfig(t), open)
+}
+
+func startServerWith(t *testing.T, config *ssh.ServerConfig, open func(ssh.NewChannel)) *testServer {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -233,6 +239,88 @@ func TestSilentHandshakeTimesOut(t *testing.T) {
 	_ = listener.Close()
 	if _, err = p.Create(testContext(t, 10*time.Second), sandbox.Request{Scope: "任务"}); !errors.Is(err, sandbox.ErrNotCreated) {
 		t.Fatalf("错误 = %v，期望 ErrNotCreated", err)
+	}
+}
+
+// 拨号由所有等待者共享：每个等待者按自己的 ctx 返回，关闭要能中断拨号，都不能排在一次卡住的握手后面。
+func TestStuckDialDoesNotBlockOthers(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	cfg := validConfig()
+	cfg.Addr, cfg.ConnectTimeout = listener.Addr().String(), time.Minute
+	c := newClient(cfg)
+	start := time.Now()
+	waiting := make(chan error, 1)
+	go func() {
+		_, _, _, err := c.run(testContext(t, time.Minute), "true", nil, false)
+		waiting <- err
+	}()
+	for range 2 {
+		_, _, _, err := c.run(testContext(t, 100*time.Millisecond), "true", nil, false)
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errDial) {
+			t.Fatalf("错误 = %v，期望带 errDial 的超时", err)
+		}
+	}
+	if err := c.close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waiting; !errors.Is(err, errClosed) {
+		t.Fatalf("错误 = %v，期望 errClosed", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("用了 %s", elapsed)
+	}
+}
+
+// 发起拨号的调用者取消后，其他等待者仍然用得上这次拨号。
+func TestCanceledDialerDoesNotFailWaiters(t *testing.T) {
+	s := startServer(t, serve)
+	c := s.client(t)
+	ctx, cancel := context.WithCancel(testContext(t, 10*time.Second))
+	cancel()
+	if _, err := c.connection(ctx); !errors.Is(err, context.Canceled) && err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.connection(testContext(t, 10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.conns.Load(); n != 1 {
+		t.Fatalf("建立了 %d 条连接，期望共用一次拨号", n)
+	}
+}
+
+// known_hosts 只记了主机的一种密钥时，必须能限定协商的算法。
+func TestHostKeyAlgorithmsSelectKnownKey(t *testing.T) {
+	config := serverConfig(t)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.AddHostKey(signer)
+	s := startServerWith(t, config, serve)
+	for _, algorithm := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256} {
+		cfg := validConfig()
+		cfg.Addr, cfg.ConnectTimeout, cfg.HostKeyAlgorithms = s.addr, 5*time.Second, []string{algorithm}
+		var got string
+		cfg.HostKeyCallback = func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got = key.Type()
+			return nil
+		}
+		c := newClient(cfg)
+		if _, _, _, err := c.run(testContext(t, 10*time.Second), "true", nil, false); err != nil {
+			t.Fatal(err)
+		}
+		_ = c.close()
+		if got != algorithm {
+			t.Fatalf("协商出 %s，期望 %s", got, algorithm)
+		}
 	}
 }
 

@@ -47,7 +47,7 @@ type PolicyExecutor interface {
 
 ## SSH Provider
 
-`sshsandbox.New(Config)` 校验配置，不连接远端。`HostKeyCallback`、`RunnerSHA256` 必填。`Provider.Probe(ctx, network)` 校验辅助程序摘要并返回远端探测的 `Report`。`Provider.Close` 只断开连接，实例和按键命令不受影响。用法和限制见[使用指南](../guides/SANDBOX.md#ssh-远端)。
+`sshsandbox.New(Config)` 校验配置，不连接远端。`HostKeyCallback`、`RunnerSHA256` 必填；`HostKeyAlgorithms` 限定主机密钥算法，留空用默认值。`Provider.Probe(ctx, network)` 校验辅助程序摘要并返回远端探测的 `Report`。`Provider.Close` 只断开连接，实例和按键命令不受影响。用法和限制见[使用指南](../guides/SANDBOX.md#ssh-远端)。
 
 ## Registry
 
@@ -78,4 +78,4 @@ WorkspaceConfig 的 provider 仅用于 executor=sandbox；地址、密钥、name
 
 `run_command` 在后端实现 `KeyedExecutor` 且运行带日志时按执行键运行：命令脱离连接继续跑，只有第一次尝试会启动，宿主重启后只附着并取回结果。查不到结果也不在运行时（`ErrCommandLost`，如容器重启或状态被删）不重跑，告诉模型状态未知，由它检查后决定。`git_commit` 和文件修改工具不受影响。需要审批的调用，审批答复记在运行日志中，重启后回放答复并附着，不再重新审批；重启间改了审批规则时会重新询问，此时拒绝不会终止已启动的命令，命令在超时或子工作结束销毁沙箱时停止。
 
-没有原生能力的后端可以用 `CommandSupervisor`：它在沙箱内用 `sh`、`setsid`、`flock`、`mkfifo` 和 `head` 实现按键执行，超时也在沙箱内执行。要求执行器启动的进程能在调用返回后存活，状态放在 `/tmp/.goagent-commands`，随实例销毁，所以长期保留的实例要由所有者清理。
+没有原生能力的后端可以用 `CommandSupervisor`：它在沙箱内用 `sh`、`setsid`、`flock`、`mkfifo`、`head` 和 `wc` 实现按键执行，超时也在沙箱内执行，`Timeout` 必须大于 0。输出超过 `MaxOutput` 时截断并标记 `Truncated`。要求执行器启动的进程能在调用返回后存活，状态放在 `/tmp/.goagent-commands`，随实例销毁，所以长期保留的实例要由所有者清理。

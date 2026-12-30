@@ -80,6 +80,7 @@ func (w *Workspace) runShell(ctx context.Context, argv []string, dir string) (ru
 		r.exitCode = -1
 	}
 	r.output, r.truncated = truncateOutput(res.Output, w.maxOutputBytes)
+	r.truncated = r.truncated || res.Truncated
 	return r, nil
 }
 
@@ -99,6 +100,7 @@ func (w *Workspace) execute(ctx context.Context, argv []string, dir string) (run
 	res, err := w.exec.Run(runCtx, env.Command{Argv: argv, Dir: dir})
 	r := runResult{exitCode: res.ExitCode, duration: time.Since(start)}
 	r.output, r.truncated = truncateOutput(res.Output, w.maxOutputBytes)
+	r.truncated = r.truncated || res.Truncated
 	if err != nil {
 		if !errors.Is(err, sandbox.ErrUnconfirmed) && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			r.timedOut, r.exitCode = true, -1

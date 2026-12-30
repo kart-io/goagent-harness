@@ -143,7 +143,7 @@ func (e *fakeEnvironment) CancelKeyed(ctx context.Context, key string, p sandbox
 
 func requirePOSIX(t *testing.T) {
 	t.Helper()
-	for _, tool := range []string{"sh", "setsid", "flock", "mkfifo", "head"} {
+	for _, tool := range []string{"sh", "setsid", "flock", "mkfifo", "head", "wc"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("需要 %s", tool)
 		}
