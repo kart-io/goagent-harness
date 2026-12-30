@@ -47,6 +47,7 @@ func (m *chatModel) rendered(i int) string {
 }
 
 // 一段会被压缩的对话：Recover 只保留最后一条输入，其余都进入被压缩的区间。
+// 工具结果之后须有 assistant 回复，否则算模型还没读过，会原样保留。
 func compactable(middle ...llm.Message) []llm.Message {
 	long := strings.Repeat("长", 60)
 	msgs := []llm.Message{llm.SystemMessage("sys")}
@@ -54,6 +55,7 @@ func compactable(middle ...llm.Message) []llm.Message {
 	return append(msgs,
 		llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{toolCall("r", "read_file", `{}`)}},
 		llm.Message{Role: "tool", ToolCallID: "r", Content: long},
+		llm.Message{Role: "assistant", Content: "已读完"},
 		llm.UserMessage("新输入"))
 }
 
@@ -283,16 +285,16 @@ func TestCompactionNotesReadOnlyThrash(t *testing.T) {
 	require.Equal(t, contextpolicy.SummaryPrefix+"摘要", out[1].Content, "progress resets the streak")
 }
 
-// 摘要正文里出现字面量附注标记时，下一次压缩只把标记之前的正文交给摘要模型（已知风险，固定行为）。
+// 摘要正文里出现字面量附注标记时，GoAgent 会把它拆开，标记之后的正文在下一次压缩时不丢失。
 func TestCompactionSummaryWithAnnotationMark(t *testing.T) {
 	model := &chatModel{}
 	model.summary = "前半\n\n[附注]\n后半"
 	cp := newCompaction(t, model)
 	out := recoverOK(t, cp, compactable(llm.UserMessage("任务")))
-	require.Equal(t, contextpolicy.SummaryPrefix+"前半\n\n[附注]\n后半", out[1].Content)
+	require.NotContains(t, out[1].Content, "\n\n[附注]\n")
 	recoverOK(t, cp, compactable(out[1:3]...))
 	require.Contains(t, model.rendered(1), "前半")
-	require.NotContains(t, model.rendered(1), "后半")
+	require.Contains(t, model.rendered(1), "后半")
 }
 
 // 目标锚点不进入被压缩的区间，原样保留在摘要之后。
