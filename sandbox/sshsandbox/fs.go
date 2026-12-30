@@ -248,6 +248,7 @@ func (f *fileSystem) ReadFile(ctx context.Context, p string) ([]byte, env.Versio
 }
 
 // 取消和断线在远端表现为 stdin 提前结束，与正常结束无法区分，所以替换之前要核对收到的长度。
+// 替换前同步内容、替换后同步目录，已报告成功的写入在远端掉电后仍在。
 // sha256sum 从 stdin 读：文件名含换行或反斜杠时，它会在摘要前加转义符。
 const writeScript = `set -e
 mkdir -p "${1%/*}"
@@ -256,6 +257,7 @@ trap 'rm -f "$tmp"' EXIT
 trap 'exit 1' HUP INT TERM PIPE
 cat > "$tmp"
 if [ "$(stat -c %s "$tmp")" != "$6" ]; then echo "incomplete input" >&2; exit 19; fi
+sync "$tmp"
 exec 9>"$5"
 flock 9
 if [ "$2" = 1 ] && { [ -e "$1" ] || [ -L "$1" ]; }; then exit 17; fi
@@ -268,7 +270,11 @@ fi
 if [ -n "$4" ]; then chmod "$4" "$tmp"; elif [ -e "$1" ]; then chmod "$(stat -c %a "$1")" "$tmp"; else chmod 644 "$tmp"; fi
 mv -T "$tmp" "$1"
 trap - EXIT
+sync "${1%/*}"
 `
+
+// 删除后同步所在目录，与写入一样在掉电后仍然有效。
+const removeScript = `rm -r "$1" && sync "${1%/*}"`
 
 func (f *fileSystem) WriteFile(ctx context.Context, p string, data []byte, intent env.WriteIntent) (env.Version, error) {
 	clean, err := f.relative(p)
@@ -331,7 +337,7 @@ func (f *fileSystem) Remove(ctx context.Context, p string) error {
 	if err := f.checkProtected(clean, real); err != nil {
 		return err
 	}
-	_, stderr, code, err := f.run(ctx, nil, "rm", "-r", path.Join(f.root, real))
+	_, stderr, code, err := f.run(ctx, nil, "sh", "-c", removeScript, "remove", path.Join(f.root, real))
 	if err != nil {
 		return err
 	}

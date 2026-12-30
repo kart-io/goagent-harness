@@ -40,7 +40,7 @@ provider, err := sshsandbox.New(sshsandbox.Config{
 registry := &sandbox.Registry{Namespace: taskID, Providers: map[string]sandbox.Provider{"ssh": provider}}
 ```
 
-- **远端依赖：** GNU coreutils 和 findutils（`stat --printf`、`readlink -z`、`mv -T` 等）、`setsid`、`flock`、`curl`（`network: deny` 的探测要用），以及 Bubblewrap 或内核 6.2 以上的 Landlock。
+- **远端依赖：** GNU coreutils 和 findutils（`stat --printf`、`readlink -z`、`mv -T`、`sync 文件` 等，coreutils 须 8.24 以上）、`setsid`、`flock`、`curl`（`network: deny` 的探测要用），以及 Bubblewrap 或内核 6.2 以上的 Landlock。
 - **能力：** 实现了 `InstanceFinder`、`InstanceDestroyer` 和 `KeyedExecutor`。实例 ID 由 Scope 决定，所以 `Create` 响应丢失后也能查回。按键命令脱离 SSH 连接继续运行，断线和宿主重启后可以取回结果；普通命令在断线或取消时被终止。
 - **按键命令：** `Timeout` 必须大于 0。命令退出后，留在后台的进程如果还拿着输出，只再等一秒，之后的输出丢弃。`CancelKeyed` 无法确认命令已停止时返回错误。
 - **文件大小：** 单次读取最多 256 MiB，超出报错；只读写普通文件。
