@@ -8,7 +8,7 @@ GoAgent 提供模型与工具循环、类型化工作流、持久恢复、预算
 
 ## 模块与版本
 
-模块路径：`github.com/kart-io/goagent-harness`；Go 1.27 及以上；go.mod 依赖 GoAgent **v0.89.1**。无需 workspace 或 replace 即可消费；本地联调仍可显式使用 workspace。
+模块路径：`github.com/kart-io/goagent-harness`；Go 1.27 及以上；go.mod 依赖 GoAgent **v0.90.0**。无需 workspace 或 replace 即可消费；本地联调仍可显式使用 workspace。
 本仓库由 GoAgent 拆出，源码位于 [kart-io/goagent-harness](https://github.com/kart-io/goagent-harness)，默认分支为 `main`。已发布的版本见 [CHANGELOG](CHANGELOG.md)。CI 的 `API 兼容检查` 以最近标签为基线检查根模块导出 API（`scripts/check_api_compat.sh`，破坏性变更须在 CHANGELOG 声明并给 PR 加 `breaking-change` 标签）。
 迁移来源与导入路径对照见 [迁移指南](docs/MIGRATION.md) 和 [NOTICE](NOTICE)。
 

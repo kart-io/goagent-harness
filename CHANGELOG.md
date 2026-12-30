@@ -2,6 +2,8 @@
 
 ## 未发布
 
+## v0.1.2 - 2026-12-30
+
 - 修复 `background`、`preset`：后台子工作在重启或 `Resume` 后不再带有发起时绑定的 `Principal` 与 `AuthorityScope`，可以调用发起者被禁止的工具；读过的不可信内容也不再计入父 Agent 的污点，写操作因此免审批。现在二者随记录保存并恢复（`Record.Authority`、`Record.Taint`，新增 `background.TrackTaint`）。对宿主的影响：
   - 带污点的结果不再写进 `NotifyHandle` 的通知，用状态查询工具取回；自己投递通知的宿主须检查 `Notice.Taint`。
   - `Resume` 的 ctx 中的身份与值不再传给子工作。
@@ -29,9 +31,11 @@
 - 修复 `sandbox`：命令已回收、进程号被系统复用后，清理可能误杀无关的进程组。
 - **行为变更** `sandbox`：Landlock 的 `Report.Enforcement` 一律为 `partial`。Landlock 没有约束 `chmod`、`chown`、`utime` 的能力，命令能改工作区外自己拥有的文件的权限和时间，此前在内核 6.12 以上误报为 `full`。要求 `full` 的宿主会开始拒绝 Landlock，应改用 Bubblewrap；在这类主机上恢复旧会话可能因隔离契约变化被拒绝。
 - 测试：`sandbox/sshsandbox` 补进程内 SSH 服务端用例（会话被拒、并发上限、保活断线、握手超时）与真实 OpenSSH 的文件系统用例；`eval/swebench` 补离线流水线用例（审计 E-03）。
-- 依赖升级到 GoAgent `v0.89.1`（经 v0.83.0 至 v0.89.0），破坏性变更与迁移见 GoAgent 的变更记录。对 harness 宿主的影响：
+- 依赖升级到 GoAgent `v0.90.0`（经 v0.83.0 至 v0.89.1），破坏性变更与迁移见 GoAgent 的变更记录。对 harness 宿主的影响：
   - **升级前先完成或取消在途的持久运行**：部分日志键与意图格式已改变，恢复旧运行可能报意图冲突，远端调用可能重新发送。
   - 压缩时，模型还没读过的工具结果连同它的调用原样保留；摘要正文自带 `[附注]` 标记时，其后的内容在下次压缩中不再丢失。
+  - 持久存储的写入可能返回 `durable.ErrCommitIncomplete`，表示写入已生效但后续步骤失败。宿主应重新读取状态，不要按未写入处理。
+  - 使用 Ollama 且未指定模型时，默认模型由 `llama2` 改为 `llama3.1`，须先拉取该模型。
 - 新增 `preset.Approval.FullArgs`：参数超过 4 KiB 被截断时携带全文，宿主可直接交给审批人查看，不必再从别处取回参数核对。此前宿主只有前缀与摘要，往往只能拒绝（审计 H-12）。全文会随后台记录与通知保存。升级前已在等待的审批没有该字段。
 - CI 新增 `govulncheck`，Go 固定为 1.27.5。
 
